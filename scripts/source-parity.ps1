@@ -205,6 +205,164 @@ if ($statUrls -eq 0 -or $statDigests -eq 0) {
     exit 1
 }
 
+# --- the version column -----------------------------------------------------
+# The map's SECOND column is the version the tree declares about itself
+# (docs/SOURCES.md, "How to read this map"), and the manifest carries the same
+# fact as layout.version. Until now nothing compared them: the map published
+# its versions by hand and the manifest kept its own, so a bump moved one and
+# not the other and the published map went stale without a word.
+#
+# The check is per ROW, not per document: the version must appear in the cell
+# of the component's OWN table row. That is stronger than "the version appears
+# somewhere in the document", and it is the only form that can work here --
+# the version tokens are ambiguous. "0.9" is both tklib's and dyncall's,
+# "9.0.4" is both Tcl's and Tk's, "1.1" is both TclReadLine's and a section
+# number, and "4.1.1" is both iwidgets' and the tklib module wcb's. A
+# document-wide search would pass on the wrong row and would be a weaker
+# claim than the manifest makes.
+#
+# The eight PROVIDED packages are checked differently, and the difference
+# matters. They arrive inside the Tcl tarball and have no manifest row of
+# their own: layout.provides names their DIRECTORY (itcl4.3.8,
+# tdbcsqlite3-1.1.13, ...), and that directory name is the only place the
+# manifest records them. The map publishes their version in the version column
+# and their directory in the prose that follows the table. So the check is:
+# the map must publish a version cell for the package, and the map must name
+# the directory somewhere. Deriving a version from the directory name is
+# exactly what docs/NOTES.md section 12.1 forbids -- one value may not be
+# computed from another -- and it is not even well defined here:
+# "sqlite3.53.0" is "sqlite" at 3.53.0, and "tdbcsqlite3-1.1.13" has no
+# version at all without a hyphen-aware parse.
+$versionRows = 0
+$versionOk = 0
+$providesOk = 0
+$providesTotal = 0
+# The component name as the MAP writes it. One legitimate divergence is
+# declared, exactly as for the table-row check below: the manifest names the
+# UPSTREAM REPOSITORY (tktreectrl) while the map names the PACKAGE as it
+# declares itself (treectrl).
+$versionAlias = @{ tktreectrl = 'treectrl' }
+# The map's rows, indexed by the component name in the FIRST cell.
+# The map's rows: the component name is in the FIRST cell and the version in
+# the SECOND, and a row may name SEVERAL components ("tdbcmysql,
+# tdbcpostgres"). So the name cell is split on commas and each name is
+# indexed to the version cell of its row.
+$mapRows = @{}
+foreach ($dl in $docLines) {
+    $rm = [regex]::Match($dl, '^\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|')
+    if (-not $rm.Success) { continue }
+    $nm = $rm.Groups[1].Value.Trim()
+    if ($nm -match '^\*\*' -and $nm -match '\*\*$') { $nm = $nm.Trim('*').Trim() }
+    foreach ($one in ($nm -split ',')) {
+        $key = $one.Trim().ToLowerInvariant()
+        if (-not $key) { continue }
+        if (-not $mapRows.ContainsKey($key)) { $mapRows[$key] = $rm.Groups[2].Value }
+    }
+}
+Write-Output ('map rows with a version cell: ' + $mapRows.Count)
+foreach ($a in $rows) {
+    if (-not $a.layout) { continue }
+    $want = [string]$a.layout.version
+    if (-not $want) { continue }
+    $c = [string]$a.component
+    $probe = $c
+    if ($versionAlias.ContainsKey($c)) { $probe = $versionAlias[$c] }
+    if (-not $mapRows.ContainsKey($probe.ToLowerInvariant())) { continue }
+    $versionRows++
+    $cell = $mapRows[$probe.ToLowerInvariant()]
+    # The cell may carry markdown emphasis around the version (treectrl's is
+    # written **2.5.2**), so the comparison is on the digits, and the digits
+    # must be bounded: a version must not match inside a longer one.
+    if ([regex]::IsMatch($cell, '(?<![\d.])' + [regex]::Escape($want) + '(?![\d.])')) {
+        $versionOk++
+    } else {
+        Write-Output ('FINDING version published in ' + $DocRel + ' is not the declared version for ' + $c + ': map says "' + $cell.Trim() + '", manifest says ' + $want)
+        $findings++
+    }
+}
+Write-Output ('version cells checked against layout.version: ' + $versionOk + '/' + $versionRows)
+if ($versionRows -eq 0) {
+    Write-Output 'FINDING 0 version cells checked (must be > 0): the version column is not being compared'
+    Write-Output 'SOURCE-PARITY FAILED'
+    exit 1
+}
+
+# The provided packages: the map must publish a version cell for them and must
+# name their directory. The version cell is matched by the package's own name
+# as the map writes it (sqlite, tdbc::sqlite3), which is NOT the directory
+# name, so the directories are checked separately against the prose.
+#
+# Two shapes the map really uses, both of which the first version of this
+# check got wrong (measured, three false findings):
+#   * the version in a directory name may carry a HYPHEN: "tdbcsqlite3-1.1.13"
+#     ends in "-1.1.13", so a regex that grabs the trailing digits stops at
+#     "3-1.1.13" and compares a version the map never published;
+#   * the map may put TWO packages in one row: "| tdbcmysql, tdbcpostgres |",
+#     so a lookup by the whole cell text finds nothing for either name.
+$provideNames = @{
+    'itcl4.3.8' = 'itcl'
+    'thread3.0.6' = 'thread'
+    'sqlite3.53.0' = 'sqlite'
+    'tdbc1.1.13' = 'tdbc'
+    'tdbcsqlite3-1.1.13' = 'tdbc::sqlite3'
+    'tdbcodbc1.1.13' = 'tdbc::odbc'
+    'tdbcmysql1.1.13' = 'tdbcmysql'
+    'tdbcpostgres1.1.13' = 'tdbcpostgres'
+}
+foreach ($a in $rows) {
+    if (-not $a.layout) { continue }
+    foreach ($p in @($a.layout.provides)) {
+        if (-not $p) { continue }
+        $providesTotal++
+        # NO ternary operator here: "? :" is PowerShell 7 syntax, and this
+        # gate is run by scripts/check-gates-selftest.ps1 under Windows
+        # PowerShell 5.1, where it is a PARSER error -- the whole gate dies
+        # with "Unexpected token '?'" instead of reporting anything.
+        $mapName = $p
+        if ($provideNames.ContainsKey($p)) { $mapName = $provideNames[$p] }
+        # The version cell of the row that NAMES this package. The name cell
+        # may list several packages ("tdbcmysql, tdbcpostgres"), and each of
+        # them is indexed to that row's version cell.
+        $cell = ''
+        if ($mapRows.ContainsKey($mapName.ToLowerInvariant())) { $cell = $mapRows[$mapName.ToLowerInvariant()] }
+        # The version the directory name carries: the trailing number, with an
+        # optional hyphen before it ("tdbcsqlite3-1.1.13" -> "1.1.13",
+        # "itcl4.3.8" -> "4.3.8"). The number does NOT have to start the name:
+        # the first version of this pattern required a leading hyphen or the
+        # start of the string, so "itcl4.3.8" matched NOTHING and the package
+        # was counted as checked without being compared (measured: the stale
+        # "| itcl | 4.3.7 |" passed the gate).
+        $dv = [regex]::Match($p, '(?:-)?(\d[\d.]*)$')
+        if (-not $cell) {
+            Write-Output ('FINDING provided package ' + $p + ' has no row with a version cell in ' + $DocRel)
+            $findings++
+            continue
+        }
+        if (-not $dv.Success) {
+            # The directory name carries no version, so there is nothing to
+            # compare the map's cell against. That is a FINDING, not a pass:
+            # counting it as checked is the vacuous-success shape this gate
+            # exists to avoid.
+            Write-Output ('FINDING provided package directory carries no version to compare: ' + $p)
+            $findings++
+            continue
+        }
+        $want = $dv.Groups[1].Value
+        if ([regex]::IsMatch($cell, '(?<![\d.-])' + [regex]::Escape($want) + '(?![\d.])')) {
+            $providesOk++
+        } else {
+            Write-Output ('FINDING provided package ' + $p + ' is published with version "' + $cell.Trim() + '" but its directory carries ' + $want)
+            $findings++
+        }
+    }
+}
+Write-Output ('provided packages checked: ' + $providesOk + '/' + $providesTotal)
+if ($providesTotal -eq 0) {
+    Write-Output 'FINDING 0 provided packages checked (must be > 0): layout.provides was not read'
+    Write-Output 'SOURCE-PARITY FAILED'
+    exit 1
+}
+
 # --- document -> script, table rows only ------------------------------------
 $tableRows = @([regex]::Matches($docText, '(?m)^\|[^|]+\|[^|]+\|[^|]*https?://[^|]+\|'))
 Write-Output ('document URL-bearing table rows: ' + $tableRows.Count)

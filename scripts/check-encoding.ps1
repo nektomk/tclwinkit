@@ -175,6 +175,65 @@ Say ('ps1 files parsed  : ' + $psCount)
 Chk ($psBad -eq 0) ('ps1 files that fail to parse: ' + $psBad)
 Chk ($psCount -gt 0) ('ps1 file count ' + $psCount + ' (must be > 0)')
 
+# --- 3c. the same parse under Windows PowerShell 5.1 -----------------------
+# Section 3b parses with the parser of the shell that runs THIS gate, and on
+# the CI runner that is PowerShell 7. PowerShell 7 accepts syntax that 5.1
+# rejects -- the ternary "? :" is the one that bit: a gate written with it
+# parses cleanly here and dies with "Unexpected token '?'" on every machine
+# that runs the scripts under 5.1, which is what
+# scripts/check-gates-selftest.ps1 does with the gates it exercises.
+#
+# The rule this repository holds itself to is therefore: every .ps1 must
+# parse under 5.1 as well, because 5.1 is what a reader may have. The check
+# runs the 5.1 parser in a SEPARATE PROCESS -- the parser of one engine
+# cannot be asked to judge the syntax of another.
+#
+# The probe is a one-liner that parses a file and prints the error count; it
+# runs under `powershell` (5.1) and is handed the file list on stdin, because
+# a command line would have to carry every path twice.
+Rule '3c. PowerShell 5.1 syntax'
+$ps51Bad = 0
+$ps51Seen = 0
+$ps51List = @($paths.Keys | Sort-Object | Where-Object { $_ -match '\.ps1$' })
+if ($ps51List.Count -gt 0) {
+    $probe = Join-Path $env:TEMP ('winkit-parse51-' + [System.Diagnostics.Process]::GetCurrentProcess().Id + '.ps1')
+    $probeBody = @(
+        '# The file list arrives on stdin: a command line would have to carry'
+        '# every path twice, and a long list would overflow it.'
+        '$files = @()'
+        'foreach ($line in ([Console]::In.ReadToEnd() -split "`r?`n")) {'
+        '  if ($line.Trim()) { $files += $line.Trim() }'
+        '}'
+        '$bad = 0'
+        'foreach ($f in $files) {'
+        '  $errs = $null'
+        '  $null = [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$errs)'
+        '  if ($errs -and $errs.Count) { $bad++; Write-Output ($f + "`t" + $errs[0].Message + "`t" + $errs[0].Extent.StartLineNumber) }'
+        '}'
+        'Write-Output ("FILES`t" + $files.Count)'
+        'exit $bad'
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($probe, $probeBody, (New-Object System.Text.UTF8Encoding($false)))
+    $ps51Full = @($ps51List | ForEach-Object { Join-Path $Repo $_ })
+    $prev51 = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $ps51Input = ($ps51Full -join "`n")
+    $out51 = @($ps51Input | & powershell -NoProfile -ExecutionPolicy Bypass -File $probe 2>&1 | Out-String -Stream)
+    $ErrorActionPreference = $prev51
+    Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+    foreach ($l in $out51) {
+        if ($l -match '^FILES\t(\d+)') { $ps51Seen = [int]$Matches[1]; continue }
+        if (-not $l.Trim()) { continue }
+        $ps51Bad++
+        Say ('  SYNTAX 5.1: ' + $l)
+    }
+} else {
+    Say '  (no .ps1 files to check)'
+}
+Say ('ps1 files parsed under 5.1: ' + $ps51Seen)
+Chk ($ps51Bad -eq 0) ('ps1 files that fail to parse under Windows PowerShell 5.1: ' + $ps51Bad)
+Chk ($ps51Seen -eq $psCount) ('the 5.1 parse saw every file (' + $ps51Seen + ' of ' + $psCount + ')')
+
 # --- 4. the generated checksum list ---------------------------------------
 # publish-release.ps1 renders it into build/release-stage/ (it lists the
 # PUBLISHED asset names; since 0.3 those are the archive file names themselves,

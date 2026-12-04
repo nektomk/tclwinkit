@@ -170,7 +170,7 @@ $text = ($lines -join "`n") + "`n"
 ## 6. Как проверить
 
 Машиночитаемая проверка — семь гейтов в `scripts/`:
-`check-encoding.ps1` (семь секций), `verify-docs-artifact.ps1` (docs-архив),
+`check-encoding.ps1` (восемь секций), `verify-docs-artifact.ps1` (docs-архив),
 `verify-release-archives.ps1` (exe-архивы релиза),
 `link-audit.ps1` (все ссылки и фрагменты `#…` трекингового markdown),
 `source-parity.ps1` (паритет `docs/SOURCES.md` и манифеста

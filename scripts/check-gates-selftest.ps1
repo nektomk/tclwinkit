@@ -240,6 +240,26 @@ Remove-Item -LiteralPath $syn -Force
 $r = Run-Gate $checker @('-Repo', $mini)
 Chk ($r.code -eq 0) ('baseline is clean again after removing it (exit ' + $r.code + ')')
 
+# Section 3c needs a case of its own, and it is the one section 3b cannot
+# catch: a .ps1 that PARSES under the runner's PowerShell 7 and fails only
+# under 5.1. The ternary is exactly that -- valid syntax in 7, "Unexpected
+# token '?'" in 5.1 -- and it is what a gate written with it would be. A
+# reader may have 5.1, and scripts/check-gates-selftest.ps1 itself runs the
+# gates under it, so a script that only parses under 7 is a script that
+# breaks on the machines that use it.
+$tern = Join-Path $mini 'ps7-only-syntax.ps1'
+[System.IO.File]::WriteAllBytes($tern, $enc.GetBytes("`$x = @(1,2) ? @(3,4) : @(5,6)`r`n"))
+[void](Invoke-Git @('-C', $mini, 'add', '-A'))
+[void](Invoke-Git @('-C', $mini, 'commit', '-q', '-m', 'ps7 only syntax'))
+$r = Run-Gate $checker @('-Repo', $mini)
+Chk ($r.code -ne 0) ('rejects: a .ps1 that parses under 7 but not under 5.1 (exit ' + $r.code + ')')
+Chk ($r.out -match 'SYNTAX 5\.1:') '  and section 3c names it'
+Remove-Item -LiteralPath $tern -Force
+[void](Invoke-Git @('-C', $mini, 'rm', '-q', '-f', 'ps7-only-syntax.ps1'))
+[void](Invoke-Git @('-C', $mini, 'commit', '-q', '-m', 'remove ps7-only defect'))
+$r = Run-Gate $checker @('-Repo', $mini)
+Chk ($r.code -eq 0) ('baseline is clean again after removing that too (exit ' + $r.code + ')')
+
 # A repo with zero tracked files must not read as a pass: every loop below
 # degenerates to "0 violations" and the gate turns green on nothing.
 $bare = Join-Path $scratch 'bare'
@@ -582,6 +602,10 @@ $spDoc = @(
     ('| Tcl | 9.0.4 | `' + $uTcl + '` | GET | `' + $dTcl + '` | 11 866 337 |')
     ('| Img | 2.1.2 | `' + $uImg + '` | GET | `' + $dImg + '` | 12 544 404 |')
     ('| treectrl | 2.5.2 | `' + $uTt + '` | codeload | `' + $dTt + '` | 998 346 |')
+    # The provided package: it arrives inside the Tcl tarball and has no row
+    # of its own, so the map publishes it as a row of its own and the
+    # manifest records it as a directory in the Tcl row's layout.provides.
+    '| itcl | 4.3.8 | bundle in the Tcl tarball | - | derived | - |'
     ''
     'Pinned form of the movable ref (bare, as the real map writes it):'
     ''
@@ -614,7 +638,7 @@ $spScr = @(
     ('      "sha256": "' + $dTcl + '",')
     '      "size": 11866337,'
     '      "movable": false,'
-    '      "layout": { "scope": "core", "dir": "tcl9.0.4", "version": "9.0.4", "top": "tcl9.0.4" }'
+    '      "layout": { "scope": "core", "dir": "tcl9.0.4", "version": "9.0.4", "top": "tcl9.0.4", "provides": [ "itcl4.3.8" ] }'
     '    },'
     '    {'
     '      "component": "Img",'
@@ -675,6 +699,8 @@ $r = Run-SourceParity
 Chk ($r.code -eq 0) ('valid fixture passes (exit ' + $r.code + ') -- without this the findings below prove nothing')
 if ($r.code -ne 0) { foreach ($ln in ($r.out -split "`r?`n")) { if ($ln.Trim()) { Say ('      | ' + $ln.Trim()) } } }
 Chk ($r.out -match 'rows fully harvested: 3') '  and harvested all 3 manifest rows (a count of 0 means the notation was not understood)'
+Chk ($r.out -match 'version cells checked against layout.version: 3/3') '  and compared all 3 version cells with the manifest'
+Chk ($r.out -match 'provided packages checked: 1/1') '  and compared the provided package with its directory'
 Chk ($r.out -match 'pin triples: 1') '  and exercised the pinned-ref leg once'
 Chk ($r.out -match 'with its digest: 3/3') '  and matched every size on its digest line'
 Chk ($r.out -match 'tktreectrl -> treectrl') '  and reported the declared name alias'
@@ -695,7 +721,15 @@ $spCases = @(
     @{ n = 'pinned size off the pinned line';          docMut = { param($di, $si) $di.Replace(($dPin + '   999 449 B'), ($dPin + '   B')) }; scrMut = $null; needle = 'pinned size' },
     @{ n = 'manifest row lost a field';                docMut = $null; scrMut = { param($si, $di) $si.Replace('"size": 11866337,', '') }; needle = 'did not yield' },
     @{ n = 'manifest notation unrecognised';           docMut = $null; scrMut = { param($si, $di) $si.Replace('"archives"', '"archivez"') }; needle = 'yielded no archives array' },
-    @{ n = 'map has no URL-bearing table rows';        docMut = { param($di, $si) $di.Replace($uTcl, 'gone').Replace($uImg, 'gone').Replace($uTt, 'gone') }; scrMut = $null; needle = '0 URL-bearing table rows' }
+    @{ n = 'map has no URL-bearing table rows';        docMut = { param($di, $si) $di.Replace($uTcl, 'gone').Replace($uImg, 'gone').Replace($uTt, 'gone') }; scrMut = $null; needle = '0 URL-bearing table rows' },
+    # The version column. The check is per ROW, so a version shared by two
+    # components (tklib and dyncall are both 0.9) must still be caught on the
+    # row that went stale -- that is the whole point of resolving the row by
+    # name instead of searching the document.
+    @{ n = 'the map publishes a stale version';        docMut = { param($di, $si) $di.Replace('| Tcl | 9.0.4 |', '| Tcl | 9.0.3 |') }; scrMut = $null; needle = 'declared version for Tcl' },
+    @{ n = 'the manifest version moved';               docMut = $null; scrMut = { param($si, $di) $si.Replace('"version": "2.1.2"', '"version": "2.1.3"') }; needle = 'declared version for Img' },
+    @{ n = 'a provided package has a stale version';   docMut = { param($di, $si) $di.Replace('| itcl | 4.3.8 |', '| itcl | 4.3.7 |') }; scrMut = $null; needle = 'provided package itcl4.3.8' },
+    @{ n = 'a provided package has no version cell';   docMut = { param($di, $si) $di.Replace('| itcl | 4.3.8 |', '| itcl | |') }; scrMut = $null; needle = 'provided package itcl4.3.8' }
 )
 foreach ($sc in $spCases) {
     $spDt = $spDoc
@@ -709,7 +743,7 @@ foreach ($sc in $spCases) {
 }
 Write-Parity $spDoc $spScr
 $r = Run-SourceParity
-Chk ($r.code -eq 0) ('the undamaged fixture passes again after all 12 injections (exit ' + $r.code + ')')
+Chk ($r.code -eq 0) ('the undamaged fixture passes again after all ' + $spCases.Count + ' injections (exit ' + $r.code + ')')
 
 # ===========================================================================
 # gate 5: scripts/verify-release-archives.ps1

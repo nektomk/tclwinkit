@@ -288,7 +288,7 @@ a promise — and the clone run is what exposed two defects in
 
 | Job | What it runs | What it proves |
 |---|---|---|
-| `encoding` | `scripts\check-gates-selftest.ps1`, then `scripts\check-encoding.ps1`, `scripts\link-audit.ps1`, `scripts\source-parity.ps1`, `scripts\layout-parity.ps1`, `scripts\make-notices.ps1 -Check` | first that the six gates are able to fail and to name the right defect, then the three-level encoding rule (index/blob/worktree) plus the PE `TimeDateStamp` and builder-state gates when artifacts exist, then that every relative link and `#fragment` in the tracked markdown resolves, then that `docs\SOURCES.md` publishes exactly what `vendor\manifest.json` fetches, then that the build scripts address exactly the directories the manifest says will be unpacked, then that `THIRD-PARTY-NOTICES.md` still matches its template and the manifest |
+| `encoding` | `scripts\check-gates-selftest.ps1`, then `scripts\check-encoding.ps1`, `scripts\link-audit.ps1`, `scripts\source-parity.ps1`, `scripts\layout-parity.ps1`, `scripts\make-notices.ps1 -Check` | first that the six gates are able to fail and to name the right defect, then the three-level encoding rule (index/blob/worktree) plus the PowerShell-5.1 syntax check and the PE `TimeDateStamp` and builder-state gates when artifacts exist, then that every relative link and `#fragment` in the tracked markdown resolves, then that `docs\SOURCES.md` publishes exactly what `vendor\manifest.json` fetches — URLs, file names, digests, sizes and the version column, then that the build scripts address exactly the directories the manifest says will be unpacked, then that `THIRD-PARTY-NOTICES.md` still matches its template and the manifest |
 | `sources` | `scripts\fetch-vendor.ps1`, then `-VerifyOnly`, then `scripts\unpack-vendor.ps1` (both chains), a pristine snapshot of `build\`, then `scripts\apply-patches.ps1 -Chain msvc`, `-VerifyOnly`, and `scripts\make-patches.ps1 -Check` | step zero: all 15 archives are present and pass size, SHA-256 and archive-shape checks (the second fetch run proves idempotence with no network); step 1: the trees unpack to the fixed layout; step 2: the manifest applies cleanly; step 3: `-Check` recomputes the hashes and bytes from pristine vs patched and agrees with `patches.json` — all of it with no compiler |
 
 **What CI does not do, and why.** There is no build job, and it is no longer
@@ -351,7 +351,8 @@ change, and they moved into
 `scripts/` in the same commit that states their result in a tracked document.
 The reason is the rule above: the repository now publishes "every cross-link in
 the markdown resolves", "the vendor map publishes exactly what the manifest
-fetches" and "the build scripts address exactly the directories the manifest
+fetches" — URLs, file names, digests, sizes and the version column — and "the
+build scripts address exactly the directories the manifest
 unpacks", and a published claim whose evidence lives in a gitignored directory
 is not evidence — a reader cannot re-run it, and whoever edits
 `docs\SOURCES.md` next cannot check the edit. Together they cost seconds,
