@@ -111,6 +111,7 @@ Then, once both trees exist under `build/`:
 
 ```
 scripts\make-licenses.ps1          # regenerate LICENSES/ (or -Check to verify)
+scripts\make-notices.ps1           # regenerate THIRD-PARTY-NOTICES.md from its .in template
 scripts\build-docs-artifact.ps1    # the docs archive, built from build\msvc|mingw|common
 scripts\build-release-archives.ps1 # pack dist\<chain>\*.exe into the shipped archives
 ```
@@ -268,7 +269,7 @@ does `make-patches.ps1 -Check`. Rules:
 CI is two workflows, split so that the expensive job never runs for a
 docs-only push. `.github/workflows/encoding.yml` runs on **every** push (it is
 cheap — selftest, encoding gate, link audit, source parity, layout parity,
-dry unpack — and it
+notices check, dry unpack — and it
 is the canary). `.github/workflows/sources.yml` runs only when one of the
 vendor / patching inputs actually changed: `scripts/fetch-vendor.ps1`,
 `scripts/unpack-vendor.ps1`, `scripts/vendor-layout.json`,
@@ -287,7 +288,7 @@ a promise — and the clone run is what exposed two defects in
 
 | Job | What it runs | What it proves |
 |---|---|---|
-| `encoding` | `scripts\check-gates-selftest.ps1`, then `scripts\check-encoding.ps1`, `scripts\link-audit.ps1`, `scripts\source-parity.ps1`, `scripts\layout-parity.ps1` | first that the five gates are able to fail and to name the right defect, then the three-level encoding rule (index/blob/worktree) plus the PE `TimeDateStamp` and builder-state gates when artifacts exist, then that every relative link and `#fragment` in the tracked markdown resolves, then that `docs\SOURCES.md` publishes exactly what `vendor\manifest.json` fetches, then that the build scripts address exactly the directories the manifest says will be unpacked |
+| `encoding` | `scripts\check-gates-selftest.ps1`, then `scripts\check-encoding.ps1`, `scripts\link-audit.ps1`, `scripts\source-parity.ps1`, `scripts\layout-parity.ps1`, `scripts\make-notices.ps1 -Check` | first that the six gates are able to fail and to name the right defect, then the three-level encoding rule (index/blob/worktree) plus the PE `TimeDateStamp` and builder-state gates when artifacts exist, then that every relative link and `#fragment` in the tracked markdown resolves, then that `docs\SOURCES.md` publishes exactly what `vendor\manifest.json` fetches, then that the build scripts address exactly the directories the manifest says will be unpacked, then that `THIRD-PARTY-NOTICES.md` still matches its template and the manifest |
 | `sources` | `scripts\fetch-vendor.ps1`, then `-VerifyOnly`, then `scripts\unpack-vendor.ps1` (both chains), a pristine snapshot of `build\`, then `scripts\apply-patches.ps1 -Chain msvc`, `-VerifyOnly`, and `scripts\make-patches.ps1 -Check` | step zero: all 15 archives are present and pass size, SHA-256 and archive-shape checks (the second fetch run proves idempotence with no network); step 1: the trees unpack to the fixed layout; step 2: the manifest applies cleanly; step 3: `-Check` recomputes the hashes and bytes from pristine vs patched and agrees with `patches.json` — all of it with no compiler |
 
 **What CI does not do, and why.** There is no build job, and it is no longer
@@ -464,6 +465,26 @@ scripts\make-licenses.ps1 -Check     # verify against vendor sources, CI mode
 `-Check` compares content with line endings normalised, because vendor files
 ship CRLF while the repository pins LF, and it reports (without failing on) any
 vendor file that carries a UTF-8 BOM, since that BOM is preserved verbatim.
+
+`THIRD-PARTY-NOTICES.md` is **generated from a template**: the document itself
+lives in `THIRD-PARTY-NOTICES.md.in`, and `scripts/make-notices.ps1` fills in
+the vendor versions from `vendor/manifest.json`. Edit the **template**, not
+the generated document, or the next run overwrites your change:
+
+```
+scripts\make-notices.ps1             # regenerate the notices document
+scripts\make-notices.ps1 -Check      # verify it against the template and the manifest, CI mode
+```
+
+The attribution prose stays hand-written; only the versions and the unpack
+directory names are substituted. The placeholders are named per component
+(`{{Tcl.version}}`, `{{tcllib.dir}}`), because the version tokens alone are
+ambiguous — `0.9` is both tklib's and dyncall's, `9.0.4` is both Tcl's and
+Tk's, and `1.1` is both TclReadLine's and a section number. The kit.vfs
+package names (`tcllib2.0`, `treectrl2.5.2`, `cawt`, `twapi`) are **not**
+substituted: they are what the package declares, not what the manifest says,
+and one value may not be derived from another
+([`docs/NOTES.md` §12.1](docs/NOTES.md)).
 
 Pruning never removes license texts: `scripts\kit-prune.ps1` keeps them by
 filename rule (`$KitLicenseNames`), evaluated before the extension cut, and

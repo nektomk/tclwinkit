@@ -1135,6 +1135,91 @@ Chk ($null -eq (Get-VendorRow -Component 'Nope' -Root $Repo)) 'an unknown compon
 Chk ($null -eq (Get-VendorRow -Component 'tcl' -Root $Repo)) 'the component lookup is case-sensitive (tcl != Tcl)'
 
 # ===========================================================================
+# gate 8: scripts/make-notices.ps1 -- the generated notices document
+# ===========================================================================
+# THIRD-PARTY-NOTICES.md is generated from THIRD-PARTY-NOTICES.md.in with the
+# manifest's versions, and the tracked copy must agree with both. The gate
+# needs no vendor tree -- it reads the manifest, the template and the tracked
+# document -- so it can run anywhere, and encoding.yml runs it on every push.
+#
+# The fixture is a miniature copy of that trio. Each case breaks exactly one
+# of the three and the gate must fail AND name the difference: a gate that
+# only says "mismatch" leaves the reader to find it.
+Say ''
+Say '=== gate 8: scripts/make-notices.ps1 ==='
+$mnTool = Join-Path $Repo 'scripts/make-notices.ps1'
+if (-not (Test-Path -LiteralPath $mnTool)) { Say ('FATAL: gate not found: ' + $mnTool); exit 1 }
+$mnFix = Join-Path $scratch 'notices'
+[void](New-Item -ItemType Directory -Force -Path (Join-Path $mnFix 'scripts'))
+[void](New-Item -ItemType Directory -Force -Path (Join-Path $mnFix 'vendor'))
+function Write-NoticesFixture($mutDoc, $mutTemplate, $mutManifest, $rawManifest) {
+    foreach ($rel in @('scripts/make-notices.ps1', 'scripts/vendor-manifest.ps1')) {
+        $src = (Get-Content -LiteralPath (Join-Path $Repo ($rel -replace '/', '\')) -Raw) -replace "`r`n", "`n"
+        [System.IO.File]::WriteAllBytes((Join-Path $mnFix ($rel -replace '/', '\')), $enc.GetBytes($src))
+    }
+    $doc = Get-Content -LiteralPath (Join-Path $Repo 'THIRD-PARTY-NOTICES.md') -Raw
+    $tpl = Get-Content -LiteralPath (Join-Path $Repo 'THIRD-PARTY-NOTICES.md.in') -Raw
+    if ($mutDoc) { $doc = & $mutDoc $doc }
+    if ($mutTemplate) { $tpl = & $mutTemplate $tpl }
+    $docText = $doc -replace "`r`n", "`n"
+    $tplText = $tpl -replace "`r`n", "`n"
+    [System.IO.File]::WriteAllBytes((Join-Path $mnFix 'THIRD-PARTY-NOTICES.md'), $enc.GetBytes($docText))
+    [System.IO.File]::WriteAllBytes((Join-Path $mnFix 'THIRD-PARTY-NOTICES.md.in'), $enc.GetBytes($tplText))
+    if ($rawManifest) {
+        [System.IO.File]::WriteAllBytes((Join-Path $mnFix 'vendor\manifest.json'), $enc.GetBytes($rawManifest))
+    } else {
+        $man = Get-Content -LiteralPath (Join-Path $Repo 'vendor/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($mutManifest) { $man = & $mutManifest $man }
+        $manText = ($man | ConvertTo-Json -Depth 8) -replace "`r`n", "`n"
+        [System.IO.File]::WriteAllBytes((Join-Path $mnFix 'vendor\manifest.json'), $enc.GetBytes($manText))
+    }
+}
+function Run-NoticesCheck {
+    $prev4 = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $o4 = (& powershell -NoProfile -ExecutionPolicy Bypass -File $mnTool -Check -Repo $mnFix 2>&1 | Out-String)
+    $c4 = $LASTEXITCODE
+    $ErrorActionPreference = $prev4
+    return @{ code = $c4; out = [string]$o4 }
+}
+
+Write-NoticesFixture $null $null $null $null
+$r = Run-NoticesCheck
+Chk ($r.code -eq 0) ('the valid fixture passes (exit ' + $r.code + ') -- without this the cases below prove nothing')
+Chk ($r.out -match 'NOTICES OK') '  and prints the success verdict'
+
+# Five cases. The last three are the ones that matter most: an unfilled
+# placeholder, a missing template and an unreadable manifest are all ways the
+# gate could degrade into a vacuous pass.
+$mnCases = @(
+    @{ n = 'the document disagrees with the template'; needle = 'tracked :'
+       doc = { param($d) $d -replace '\| Tk core \+ `ttk` \| 9\.0\.4 \|', '| Tk core + `ttk` | 9.0.5 |' }
+       tpl = $null; man = $null; raw = $null },
+    @{ n = 'the manifest version moved'; needle = 'expected:'
+       doc = $null
+       tpl = { param($t) $t -replace '\{\{tkdnd\.version\}\}', '9.9.9' }
+       man = $null; raw = $null },
+    @{ n = 'a placeholder that no manifest row fills'; needle = 'unfilled placeholders'
+       doc = $null
+       tpl = { param($t) $t -replace '\{\{Tcl\.version\}\}', '{{Tcl.NOSUCH}}' }
+       man = $null; raw = $null },
+    @{ n = 'the template is missing'; needle = 'required file missing'
+       doc = $null; tpl = $null; man = $null; raw = $null; dropTemplate = $true },
+    @{ n = 'the manifest is not readable JSON'; needle = 'not readable JSON'
+       doc = $null; tpl = $null; man = $null; raw = '{ not json' }
+)
+foreach ($mc in $mnCases) {
+    Write-NoticesFixture $mc.doc $mc.tpl $mc.man $mc.raw
+    if ($mc.dropTemplate) { Remove-Item -LiteralPath (Join-Path $mnFix 'THIRD-PARTY-NOTICES.md.in') -Force }
+    $r = Run-NoticesCheck
+    Chk ($r.code -ne 0) ('rejects: ' + $mc.n + ' (exit ' + $r.code + ')')
+    Chk ($r.out -match [regex]::Escape($mc.needle)) ('  and names it (' + $mc.needle + ')')
+}
+Write-NoticesFixture $null $null $null $null
+$r = Run-NoticesCheck
+Chk ($r.code -eq 0) ('the fixture passes again after all ' + $mnCases.Count + ' injections (exit ' + $r.code + ')')
+
+# ===========================================================================
 # the encoding gates, against the real repository and the real artifacts
 # ===========================================================================
 Say ''

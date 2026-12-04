@@ -66,6 +66,14 @@ jobs:
       - name: Layout parity (manifest rows vs build scripts)
         run: ./scripts/layout-parity.ps1
 
+      # The notices document is generated from its template and the manifest,
+      # and the tracked copy must agree with both. Unlike make-licenses.ps1
+      # -Check this gate needs no vendor tree: it reads the manifest, the
+      # template and the tracked document, all of which are in the checkout.
+      # Its negative control is gate 8 of the self-test above.
+      - name: Third-party notices (template vs manifest)
+        run: ./scripts/make-notices.ps1 -Check
+
       # Step 4a: unpack -DryRun verifies vendor-layout.json without needing
       # vendor/ archives. Catches layout/manifest mismatches early.
       - name: Unpack vendor (dry run)

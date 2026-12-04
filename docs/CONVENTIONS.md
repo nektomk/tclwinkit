@@ -169,18 +169,21 @@ $text = ($lines -join "`n") + "`n"
 
 ## 6. Как проверить
 
-Машиночитаемая проверка — шесть гейтов в `scripts/`:
+Машиночитаемая проверка — семь гейтов в `scripts/`:
 `check-encoding.ps1` (семь секций), `verify-docs-artifact.ps1` (docs-архив),
 `verify-release-archives.ps1` (exe-архивы релиза),
 `link-audit.ps1` (все ссылки и фрагменты `#…` трекингового markdown),
 `source-parity.ps1` (паритет `docs/SOURCES.md` и манифеста
-`vendor/manifest.json`) и `layout-parity.ps1` (каталоги, к которым
-адресуются сборочные скрипты, против `layout.dir` манифеста).
-`check-encoding`, `link-audit`, `source-parity` и `layout-parity`
+`vendor/manifest.json`), `layout-parity.ps1` (каталоги, к которым
+адресуются сборочные скрипты, против `layout.dir` манифеста) и
+`make-notices.ps1 -Check` (сгенерированный `THIRD-PARTY-NOTICES.md`
+против его шаблона `.in` и манифеста).
+`check-encoding`, `link-audit`, `source-parity`, `layout-parity` и
+`make-notices.ps1 -Check`
 запускаются в CI (`.github/workflows/encoding.yml`, джоб `encoding`), а оба
 верификатора архивов — локально, потому что на чекауте нечего проверять: нет
 собранных архивов. Негативный контроль у всех
-шести — `scripts/check-gates-selftest.ps1`: `RESULT: failures 0`.
+семи — `scripts/check-gates-selftest.ps1`: `RESULT: failures 0`.
 
 Актуальные числа на 2026-10-30 (сняты с проиндексированного дерева до коммита):
 

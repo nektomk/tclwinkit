@@ -46,6 +46,12 @@
 # by design.
 LICENSE text eol=lf
 THIRD-PARTY-NOTICES.md text eol=lf
+# The template the notices document is generated from. It is pinned to LF for
+# the same reason as the document: scripts/make-notices.ps1 compares the two
+# EOL-insensitively, and a checkout with mixed endings would make the
+# generated copy differ from the tracked one for a reason that has nothing to
+# do with the content.
+THIRD-PARTY-NOTICES.md.in text eol=lf
 LICENSES/** text eol=lf
 
 # Vendor patches, pinned for a different reason than the blocks above. These
