@@ -31,10 +31,49 @@ if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
 # of which end up inside the archive -- have to be laid out in the same order.
 . "$Root\scripts\zip-entry.ps1"
 
-$M   = "$Root\build\msvc"
-$C   = "$Root\build\common"
-$P   = "$M\tcl9.0.4\pkgs"
-$E   = "$M\ext"
+# The vendor trees are resolved through the shared manifest reader
+# (scripts/vendor-manifest.ps1) instead of being spelled out here. Before
+# that, this file carried 21 distinct scope-prefixed path literals -- 52 of
+# them in all, like "$E\twapi-5.2.0" and "$C\tcllib-2.0" -- and a version bump
+# that moved a layout.dir left every one of them pointing at a directory that
+# would never exist: the docs archive would silently lose that package's man
+# pages and the failure would look like an upstream packaging change.
+. "$Root\scripts\vendor-manifest.ps1"
+
+# The trees, one variable per component. The names are the manifest's own
+# component names, which are case-sensitive: Tcl, Tk, TWAPI, CAWT, Img,
+# TclReadLine.
+$vmTcl        = Get-VendorDir -Component 'Tcl'         -Chain 'msvc' -Root $Root
+$vmTk         = Get-VendorDir -Component 'Tk'          -Chain 'msvc' -Root $Root
+$vmTcllib     = Get-VendorDir -Component 'tcllib'      -Chain 'msvc' -Root $Root
+$vmTklib      = Get-VendorDir -Component 'tklib'       -Chain 'msvc' -Root $Root
+$vmIwidgets   = Get-VendorDir -Component 'iwidgets'    -Chain 'msvc' -Root $Root
+$vmCawt       = Get-VendorDir -Component 'CAWT'        -Chain 'msvc' -Root $Root
+$vmTclReadLine = Get-VendorDir -Component 'TclReadLine' -Chain 'msvc' -Root $Root
+$vmImg        = Get-VendorDir -Component 'Img'         -Chain 'msvc' -Root $Root
+$vmTwapi      = Get-VendorDir -Component 'TWAPI'       -Chain 'msvc' -Root $Root
+$vmRlJson     = Get-VendorDir -Component 'rl_json'     -Chain 'msvc' -Root $Root
+$vmTkdnd      = Get-VendorDir -Component 'tkdnd'       -Chain 'msvc' -Root $Root
+$vmTreetrl    = Get-VendorDir -Component 'tktreectrl'  -Chain 'msvc' -Root $Root
+$vmMpexpr     = Get-VendorDir -Component 'mpexpr'      -Chain 'msvc' -Root $Root
+$vmItk        = Get-VendorDir -Component 'itk'         -Chain 'msvc' -Root $Root
+
+# The PROVIDED packages: they arrive inside the Tcl tarball, under pkgs/.
+# Two things about them are worth stating, because both are easy to get
+# wrong. First, they are not manifest rows of their own -- the Tcl row's
+# layout.provides lists them. Second, itcl4.3.8 is ALSO reachable as
+# build/msvc/ext/itcl4.3.8, but that path is a junction the BUILD creates
+# (rules.derived[]), not something the unpacker produces; it is absent
+# whenever build-msvc-ext2.bat has not run, and this script copies it
+# unconditionally. So the provided path is used here: it is the one that
+# always exists.
+$vmItcl        = Get-ProviderDir -Provider 'Tcl' -Package 'itcl4.3.8'          -Chain 'msvc' -Root $Root
+$vmThread      = Get-ProviderDir -Provider 'Tcl' -Package 'thread3.0.6'        -Chain 'msvc' -Root $Root
+$vmTdbc        = Get-ProviderDir -Provider 'Tcl' -Package 'tdbc1.1.13'         -Chain 'msvc' -Root $Root
+$vmTdbcOdbc    = Get-ProviderDir -Provider 'Tcl' -Package 'tdbcodbc1.1.13'     -Chain 'msvc' -Root $Root
+$vmTdbcSqlite3 = Get-ProviderDir -Provider 'Tcl' -Package 'tdbcsqlite3-1.1.13' -Chain 'msvc' -Root $Root
+$vmSqlite3     = Get-ProviderDir -Provider 'Tcl' -Package 'sqlite3.53.0'       -Chain 'msvc' -Root $Root
+
 $Src = "$Root\src\docs"
 $Ver = (Select-String -Path "$Root\src\kit\vfs\lib\kit_init.tcl" -Pattern 'variable version\s+(\S+)' |
         Select-Object -First 1).Matches[0].Groups[1].Value
@@ -54,8 +93,19 @@ function Put-LfText([string]$Path, [string[]]$Lines) {
 
 # $req, not $d: PowerShell names are case-INsensitive and $D (the staging dir) is
 # assigned a few lines below, so a loop variable spelled $d would have clobbered it
-# had the order ever been flipped. Same reason for $ent vs $E (= "$M\ext") below.
-foreach ($req in @($M, $C, $Src)) {
+# had the order ever been flipped.
+#
+# The trees are checked per COMPONENT, not per scope root. The scope roots
+# (build\msvc, build\common) exist as soon as anything was built there, so
+# checking them would pass on a tree that holds none of the components this
+# script ships -- and the archive would then be quietly missing its man pages.
+# The provider paths are checked too: itcl4.3.8 lives in the Tcl tarball, so
+# it is absent whenever the core build has not run.
+foreach ($req in @($vmTcl, $vmTk, $vmTcllib, $vmTklib, $vmIwidgets, $vmCawt,
+                   $vmTclReadLine, $vmImg, $vmTwapi, $vmRlJson, $vmTkdnd,
+                   $vmTreetrl, $vmMpexpr, $vmItk,
+                   $vmItcl, $vmThread, $vmTdbc, $vmTdbcOdbc, $vmTdbcSqlite3, $vmSqlite3,
+                   $Src)) {
     if (-not (Test-Path $req)) { throw "missing build tree: $req (run the build scripts first)" }
 }
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
@@ -161,56 +211,58 @@ function Fix-IwidgetsDemoPaths {
 
 # ------------------------------------------------------------ what we ship ---
 # kind  package        source                                        options
+# The sources are the variables resolved above, so a moved layout.dir reaches
+# the archive without touching this table.
 $Man = @(
-    @{ p = 'tcl';           s = "$M\tcl9.0.4\doc" }
-    @{ p = 'tk';            s = "$M\tk9.0.4\doc" }
-    @{ p = 'itcl';          s = "$E\itcl4.3.8\doc" }
-    @{ p = 'itk';           s = "$E\itk-4.2.7\doc" }
-    @{ p = 'iwidgets';      s = "$C\iwidgets-4.1.1\doc" }
-    @{ p = 'img';           s = "$E\Img-2.1.2\doc" }
-    @{ p = 'tdbc';          s = "$P\tdbc1.1.13\doc" }
-    @{ p = 'tdbc-odbc';     s = "$P\tdbcodbc1.1.13\doc" }
-    @{ p = 'tdbc-sqlite3';  s = "$P\tdbcsqlite3-1.1.13\doc" }
-    @{ p = 'sqlite3';       s = "$P\sqlite3.53.0\doc" }
-    @{ p = 'thread';        s = "$P\thread3.0.6\doc"; x = @('html') }
-    @{ p = 'rl_json';       s = "$E\rl_json-0.17.8\doc" }
-    @{ p = 'tkdnd';         s = "$E\tkdnd-2.9.5\doc"; f = @('*.n') }
-    @{ p = 'treectrl';      s = "$E\tktreectrl-2.5.1\doc"; f = @('*.n', '*.man', 'man.macros') }
+    @{ p = 'tcl';           s = "$vmTcl\doc" }
+    @{ p = 'tk';            s = "$vmTk\doc" }
+    @{ p = 'itcl';          s = "$vmItcl\doc" }
+    @{ p = 'itk';           s = "$vmItk\doc" }
+    @{ p = 'iwidgets';      s = "$vmIwidgets\doc" }
+    @{ p = 'img';           s = "$vmImg\doc" }
+    @{ p = 'tdbc';          s = "$vmTdbc\doc" }
+    @{ p = 'tdbc-odbc';     s = "$vmTdbcOdbc\doc" }
+    @{ p = 'tdbc-sqlite3';  s = "$vmTdbcSqlite3\doc" }
+    @{ p = 'sqlite3';       s = "$vmSqlite3\doc" }
+    @{ p = 'thread';        s = "$vmThread\doc"; x = @('html') }
+    @{ p = 'rl_json';       s = "$vmRlJson\doc" }
+    @{ p = 'tkdnd';         s = "$vmTkdnd\doc"; f = @('*.n') }
+    @{ p = 'treectrl';      s = "$vmTreetrl\doc"; f = @('*.n', '*.man', 'man.macros') }
 )
 $Html = @(
-    @{ p = 'tcllib';   s = "$C\tcllib-2.0\idoc" }
-    @{ p = 'tklib';    s = "$C\tklib-0.9\idoc" }
-    @{ p = 'twapi';    s = "$E\twapi-5.2.0\doc" }
-    @{ p = 'cawt';     s = "$C\cawt-3.1.1\Documentation" }
-    @{ p = 'thread';   s = "$P\thread3.0.6\doc\html" }
-    @{ p = 'mpexpr';   s = "$E\mpexpr\doc"; f = @('*.html') }
-    @{ p = 'tkdnd';    s = "$E\tkdnd-2.9.5\doc"; x = @('*.n') }
-    @{ p = 'treectrl'; s = "$E\tktreectrl-2.5.1\doc"; f = @('*.html', 'manual.txt') }
+    @{ p = 'tcllib';   s = "$vmTcllib\idoc" }
+    @{ p = 'tklib';    s = "$vmTklib\idoc" }
+    @{ p = 'twapi';    s = "$vmTwapi\doc" }
+    @{ p = 'cawt';     s = "$vmCawt\Documentation" }
+    @{ p = 'thread';   s = "$vmThread\doc\html" }
+    @{ p = 'mpexpr';   s = "$vmMpexpr\doc"; f = @('*.html') }
+    @{ p = 'tkdnd';    s = "$vmTkdnd\doc"; x = @('*.n') }
+    @{ p = 'treectrl'; s = "$vmTreetrl\doc"; f = @('*.html', 'manual.txt') }
 )
 $Demos = @(
-    @{ p = 'tk';       s = "$M\tk9.0.4\library\demos" }
-    @{ p = 'iwidgets'; s = "$C\iwidgets-4.1.1\demos"; x = @('CVS') }
-    @{ p = 'itk';      s = "$E\itk-4.2.7\demos" }
-    @{ p = 'treectrl'; s = "$E\tktreectrl-2.5.1\demos" }
+    @{ p = 'tk';       s = "$vmTk\library\demos" }
+    @{ p = 'iwidgets'; s = "$vmIwidgets\demos"; x = @('CVS') }
+    @{ p = 'itk';      s = "$vmItk\demos" }
+    @{ p = 'treectrl'; s = "$vmTreetrl\demos" }
     # custom_cursors.tcl wants the X11 cursor sets, useless on Windows
-    @{ p = 'tkdnd';    s = "$E\tkdnd-2.9.5\demos"; x = @('cursors\unix', 'cursors\unix-x11',
-                                                         'custom_cursors.tcl') }
-    @{ p = 'cawt';     s = "$C\cawt-3.1.1\TestPrograms" }
+    @{ p = 'tkdnd';    s = "$vmTkdnd\demos"; x = @('cursors\unix', 'cursors\unix-x11',
+                                                     'custom_cursors.tcl') }
+    @{ p = 'cawt';     s = "$vmCawt\TestPrograms" }
 )
 # itk examples land next to its demos (they are [incr Tk] class samples)
-$ExtraDemos = @{ p = 'itk'; s = "$E\itk-4.2.7\examples"; sub = 'examples' }
+$ExtraDemos = @{ p = 'itk'; s = "$vmItk\examples"; sub = 'examples' }
 
 $Roots = [ordered]@{
-    tcl = "$M\tcl9.0.4";            tk = "$M\tk9.0.4"
-    itcl = "$E\itcl4.3.8";          itk = "$E\itk-4.2.7"
-    iwidgets = "$C\iwidgets-4.1.1"; img = "$E\Img-2.1.2"
-    tdbc = "$P\tdbc1.1.13";         'tdbc-odbc' = "$P\tdbcodbc1.1.13"
-    'tdbc-sqlite3' = "$P\tdbcsqlite3-1.1.13"; sqlite3 = "$P\sqlite3.53.0"
-    thread = "$P\thread3.0.6";      rl_json = "$E\rl_json-0.17.8"
-    mpexpr = "$E\mpexpr";           twapi = "$E\twapi-5.2.0"
-    treectrl = "$E\tktreectrl-2.5.1"; tkdnd = "$E\tkdnd-2.9.5"
-    tcllib = "$C\tcllib-2.0";       tklib = "$C\tklib-0.9"
-    cawt = "$C\cawt-3.1.1";         tclreadline = "$C\TclReadLine"
+    tcl = $vmTcl;            tk = $vmTk
+    itcl = $vmItcl;          itk = $vmItk
+    iwidgets = $vmIwidgets;  img = $vmImg
+    tdbc = $vmTdbc;          'tdbc-odbc' = $vmTdbcOdbc
+    'tdbc-sqlite3' = $vmTdbcSqlite3; sqlite3 = $vmSqlite3
+    thread = $vmThread;      rl_json = $vmRlJson
+    mpexpr = $vmMpexpr;      twapi = $vmTwapi
+    treectrl = $vmTreetrl;   tkdnd = $vmTkdnd
+    tcllib = $vmTcllib;      tklib = $vmTklib
+    cawt = $vmCawt;          tclreadline = $vmTclReadLine
 }
 
 $stats = [ordered]@{ man = 0; html = 0; demos = 0; docs = 0; LICENSES = 0; tools = 0 }
