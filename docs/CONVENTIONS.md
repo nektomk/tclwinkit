@@ -169,16 +169,18 @@ $text = ($lines -join "`n") + "`n"
 
 ## 6. Как проверить
 
-Машиночитаемая проверка — пять гейтов в `scripts/`:
+Машиночитаемая проверка — шесть гейтов в `scripts/`:
 `check-encoding.ps1` (семь секций), `verify-docs-artifact.ps1` (docs-архив),
 `verify-release-archives.ps1` (exe-архивы релиза),
-`link-audit.ps1` (все ссылки и фрагменты `#…` трекингового markdown) и
+`link-audit.ps1` (все ссылки и фрагменты `#…` трекингового markdown),
 `source-parity.ps1` (паритет `docs/SOURCES.md` и манифеста
-`scripts/fetch-vendor.ps1`). `check-encoding`, `link-audit` и `source-parity`
+`vendor/manifest.json`) и `layout-parity.ps1` (каталоги, к которым
+адресуются сборочные скрипты, против `layout.dir` манифеста).
+`check-encoding`, `link-audit`, `source-parity` и `layout-parity`
 запускаются в CI (`.github/workflows/encoding.yml`, джоб `encoding`), а оба
 верификатора архивов — локально, потому что на чекауте нечего проверять: нет
 собранных архивов. Негативный контроль у всех
-пяти — `scripts/check-gates-selftest.ps1`: `RESULT: failures 0`.
+шести — `scripts/check-gates-selftest.ps1`: `RESULT: failures 0`.
 
 Актуальные числа на 2026-10-30 (сняты с проиндексированного дерева до коммита):
 
@@ -187,6 +189,7 @@ $text = ($lines -join "`n") + "`n"
 | `check-encoding.ps1` | **148** трекаемых (26 CRLF / 122 LF), BOM 0, не-ASCII в скриптах 0 (32 script files), 19 `.ps1` парсятся, checksum-entries 5, `CHECK-ENCODING OK` |
 | `link-audit.ps1` | 246 ссылок (201 relative / 18 external / 27 anchors), 0 findings |
 | `source-parity.ps1` | 15 строк maps, 0 findings |
+| `layout-parity.ps1` | 15 адресатов манифеста, 22 адресата скриптов, 0 findings, `LAYOUT-PARITY OK` |
 | `check-gates-selftest.ps1` | `RESULT: failures 0`, 126 утверждений (124 на голом чекауте), 34 класса дефектов, 6 охран «нога действительно прошла» |
 
 Детали разбора `git ls-files --eol`, ZIP-времён и формы — в

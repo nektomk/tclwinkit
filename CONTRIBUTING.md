@@ -267,7 +267,8 @@ does `make-patches.ps1 -Check`. Rules:
 
 CI is two workflows, split so that the expensive job never runs for a
 docs-only push. `.github/workflows/encoding.yml` runs on **every** push (it is
-cheap — selftest, encoding gate, link audit, source parity, dry unpack — and it
+cheap — selftest, encoding gate, link audit, source parity, layout parity,
+dry unpack — and it
 is the canary). `.github/workflows/sources.yml` runs only when one of the
 vendor / patching inputs actually changed: `scripts/fetch-vendor.ps1`,
 `scripts/unpack-vendor.ps1`, `scripts/vendor-layout.json`,
@@ -286,7 +287,7 @@ a promise — and the clone run is what exposed two defects in
 
 | Job | What it runs | What it proves |
 |---|---|---|
-| `encoding` | `scripts\check-gates-selftest.ps1`, then `scripts\check-encoding.ps1`, `scripts\link-audit.ps1`, `scripts\source-parity.ps1` | first that the four gates are able to fail and to name the right defect, then the three-level encoding rule (index/blob/worktree) plus the PE `TimeDateStamp` and builder-state gates when artifacts exist, then that every relative link and `#fragment` in the tracked markdown resolves, then that `docs\SOURCES.md` publishes exactly what `scripts\fetch-vendor.ps1` fetches |
+| `encoding` | `scripts\check-gates-selftest.ps1`, then `scripts\check-encoding.ps1`, `scripts\link-audit.ps1`, `scripts\source-parity.ps1`, `scripts\layout-parity.ps1` | first that the five gates are able to fail and to name the right defect, then the three-level encoding rule (index/blob/worktree) plus the PE `TimeDateStamp` and builder-state gates when artifacts exist, then that every relative link and `#fragment` in the tracked markdown resolves, then that `docs\SOURCES.md` publishes exactly what `vendor\manifest.json` fetches, then that the build scripts address exactly the directories the manifest says will be unpacked |
 | `sources` | `scripts\fetch-vendor.ps1`, then `-VerifyOnly`, then `scripts\unpack-vendor.ps1` (both chains), a pristine snapshot of `build\`, then `scripts\apply-patches.ps1 -Chain msvc`, `-VerifyOnly`, and `scripts\make-patches.ps1 -Check` | step zero: all 15 archives are present and pass size, SHA-256 and archive-shape checks (the second fetch run proves idempotence with no network); step 1: the trees unpack to the fixed layout; step 2: the manifest applies cleanly; step 3: `-Check` recomputes the hashes and bytes from pristine vs patched and agrees with `patches.json` — all of it with no compiler |
 
 **What CI does not do, and why.** There is no build job, and it is no longer
@@ -317,7 +318,8 @@ scripts\check-encoding.ps1 -RequireArtifacts   # pre-publish: skips become failu
 scripts\verify-docs-artifact.ps1               # the docs archive (local: needs dist/)
 scripts\verify-release-archives.ps1            # the exe archives (local: needs build\release-stage\)
 scripts\link-audit.ps1                         # every tracked markdown link resolves
-scripts\source-parity.ps1                      # docs\SOURCES.md == fetch-vendor.ps1
+scripts\source-parity.ps1                      # docs\SOURCES.md == vendor\manifest.json
+scripts\layout-parity.ps1                      # build scripts address the manifest's layout
 ```
 
 **Why the selftest runs in CI and not only locally.** This job is the one place
@@ -342,16 +344,18 @@ are also among the 31, because there the injected defect *is* that the parser
 understood nothing. 126 assertions on a full tree, 124 on a
 bare checkout: two of them need the built artifacts and print a skip instead.
 
-**Why the two documentation gates are in CI.** `link-audit.ps1` and
-`source-parity.ps1` were scratch tools until this change, and they moved into
+**Why the documentation gates are in CI.** `link-audit.ps1`,
+`source-parity.ps1` and `layout-parity.ps1` were scratch tools until this
+change, and they moved into
 `scripts/` in the same commit that states their result in a tracked document.
 The reason is the rule above: the repository now publishes "every cross-link in
-the markdown resolves" and "the vendor map publishes exactly what the manifest
-fetches", and a published claim whose evidence lives in a gitignored directory
+the markdown resolves", "the vendor map publishes exactly what the manifest
+fetches" and "the build scripts address exactly the directories the manifest
+unpacks", and a published claim whose evidence lives in a gitignored directory
 is not evidence — a reader cannot re-run it, and whoever edits
-`docs\SOURCES.md` next cannot check the edit. Together they cost six seconds,
-which is why they are two more steps of the existing `encoding` job rather than
-a third job.
+`docs\SOURCES.md` next cannot check the edit. Together they cost seconds,
+which is why they are more steps of the existing `encoding` job rather than
+another job.
 
 The two artifact verifiers are the exception to being in CI, for the same
 reason: on a checkout there is no archive to check. `verify-docs-artifact.ps1`

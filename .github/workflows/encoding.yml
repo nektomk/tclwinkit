@@ -59,6 +59,13 @@ jobs:
       - name: Source map parity (docs/SOURCES.md vs fetch-vendor.ps1)
         run: ./scripts/source-parity.ps1
 
+      # The third parity gate: the directories the build scripts address vs the
+      # directories the manifest says will be unpacked. It catches a version
+      # bump that moves layout.dir while the build scripts keep the old name.
+      # Its negative control is gate 6 of the self-test above.
+      - name: Layout parity (manifest rows vs build scripts)
+        run: ./scripts/layout-parity.ps1
+
       # Step 4a: unpack -DryRun verifies vendor-layout.json without needing
       # vendor/ archives. Catches layout/manifest mismatches early.
       - name: Unpack vendor (dry run)

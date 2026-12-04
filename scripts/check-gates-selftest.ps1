@@ -889,6 +889,127 @@ $r = Run-Gate $raGate @('-Repo', $raDir)
 Chk ($r.code -eq 0) ('the undamaged fixture passes again after all ' + $raCases.Count + ' injections (exit ' + $r.code + ')')
 
 # ===========================================================================
+# gate 6: scripts/layout-parity.ps1
+# ===========================================================================
+# The layout gate compares the directories the build scripts address with the
+# directories the manifest says will be unpacked. Its fixture is a miniature
+# REPOSITORY, not a pair of documents: the gate reads the tracked scripts of
+# the tree it is given, so the fixture has to be a git repo with scripts
+# tracked in it.
+#
+# The fixture carries a FOUR-ROW manifest and two scripts addressing exactly
+# those four trees. A bigger manifest would make the baseline fail for the
+# RIGHT reason (rows nobody addresses), which is a different gate and a
+# different test.
+Say ''
+Say '=== gate 6: scripts/layout-parity.ps1 ==='
+$lpTool = Join-Path $Repo 'scripts/layout-parity.ps1'
+if (-not (Test-Path -LiteralPath $lpTool)) { Say ('FATAL: gate not found: ' + $lpTool); exit 1 }
+$lpFix = Join-Path $scratch 'layout'
+
+# The four trees the fixture's scripts address, and the scripts that do it.
+$lpFiles = @{
+    'scripts/build-msvc-ext.bat' = 'set X=%EXT%\rl_json-0.17.8' + "`n" + 'set Y=%EXT%\tkdnd-2.9.5' + "`n"
+    'scripts/assemble-msvc-kit.ps1' = '$Ext = "$Root\build\msvc\ext"' + "`n" +
+                                       '$Common = "$Root\build\common"' + "`n" +
+                                       'Copy-Item "$Ext\twapi-5.2.0\library\*.tcl" x' + "`n" +
+                                       'Copy-Item "$Common\tcllib-2.0\modules\*" y' + "`n"
+}
+$lpKeep = @('rl_json', 'tkdnd', 'TWAPI', 'tcllib')
+
+function Write-LayoutFixture($mutManifest, $mutRules, $mutFiles) {
+    if (Test-Path -LiteralPath $lpFix) { Remove-Item -LiteralPath $lpFix -Recurse -Force }
+    [void](New-Item -ItemType Directory -Force -Path (Join-Path $lpFix 'scripts'))
+    [void](New-Item -ItemType Directory -Force -Path (Join-Path $lpFix 'vendor'))
+    $body = @{}
+    foreach ($k in $lpFiles.Keys) { $body[$k] = $lpFiles[$k] }
+    if ($mutFiles) { foreach ($k in $mutFiles.Keys) { $body[$k] = $mutFiles[$k] } }
+    foreach ($k in $body.Keys) {
+        [System.IO.File]::WriteAllBytes((Join-Path $lpFix ($k -replace '/', '\')), $enc.GetBytes(($body[$k] -replace "`r`n", "`n")))
+    }
+    $rules = Get-Content -LiteralPath (Join-Path $Repo 'scripts/vendor-layout.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($mutRules) { $rules = & $mutRules $rules }
+    [System.IO.File]::WriteAllBytes((Join-Path $lpFix 'scripts\vendor-layout.json'), $enc.GetBytes((($rules | ConvertTo-Json -Depth 8) -replace "`r`n", "`n")))
+    $man = Get-Content -LiteralPath (Join-Path $Repo 'vendor/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $man.archives = @($man.archives | Where-Object { $lpKeep -contains $_.component })
+    if ($mutManifest) { $man = & $mutManifest $man }
+    [System.IO.File]::WriteAllBytes((Join-Path $lpFix 'vendor\manifest.json'), $enc.GetBytes((($man | ConvertTo-Json -Depth 8) -replace "`r`n", "`n")))
+    # The gate reads the tracked scripts of the tree it is given, so the
+    # fixture has to be a git repository with them tracked.
+    [void](Invoke-Git @('init', '-q', '-b', 'main', $lpFix))
+    [void](Invoke-Git @('-C', $lpFix, 'config', 'user.email', 'fixture@invalid.example'))
+    [void](Invoke-Git @('-C', $lpFix, 'config', 'user.name', 'fixture'))
+    [void](Invoke-Git @('-C', $lpFix, 'add', '-A'))
+}
+function Run-LayoutParity {
+    $prev3 = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $o3 = (& powershell -NoProfile -ExecutionPolicy Bypass -File $lpTool -Repo $lpFix 2>&1 | Out-String)
+    $c3 = $LASTEXITCODE
+    $ErrorActionPreference = $prev3
+    return @{ code = $c3; out = [string]$o3 }
+}
+
+Write-LayoutFixture $null $null $null
+$r = Run-LayoutParity
+Chk ($r.code -eq 0) ('valid fixture passes (exit ' + $r.code + ') -- without this the findings below prove nothing')
+if ($r.code -ne 0) { foreach ($ln in ($r.out -split "`r?`n")) { if ($ln.Trim()) { Say ('      | ' + $ln.Trim()) } } }
+Chk ($r.out -match 'manifest destinations: 4') '  and harvested the 4 manifest destinations (a count of 0 means the notation was not understood)'
+Chk ($r.out -match 'script destinations: 4') '  and harvested the 4 script destinations'
+Chk ($r.out -match 'LAYOUT-PARITY OK') '  and printed the success verdict'
+
+# Eleven branches. The last one is a vacuity guard: it asks what happens when
+# the script side understands nothing at all, which is the case a parity check
+# is most likely to survive silently.
+$lpCases = @(
+    @{ n = 'script addresses an unknown directory'; needle = 'no manifest row produces';
+       man = $null; rules = $null; files = @{ 'scripts/build-msvc-ext.bat' = 'set X=%EXT%\rl_json-0.17.8' + "`n" + 'set Y=%EXT%\ghost-1.0' + "`n" } },
+    # The %ROOT%-rooted form is its own case: it is the way msvc-env.bat spells
+    # the core trees, and a prefix table without it silently drops that file
+    # from the consumer set. Measured 2026-12-04: with %ROOT% missing, a real
+    # tcl9.0.5 injected into msvc-env.bat passed the gate.
+    @{ n = 'a %ROOT%-rooted path names an unknown tree'; needle = 'no manifest row produces';
+       man = $null; rules = $null; files = @{ 'scripts/msvc-env.bat' = 'set "TCLROOT=%ROOT%\build\msvc\tcl9.0.5"' + "`n" } },
+    @{ n = 'manifest row nobody addresses'; needle = 'which no build script addresses';
+       man = { param($m)
+            $extra = $m.archives | Where-Object { $_.component -eq 'rl_json' } | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+            $extra.component = 'orphan'; $extra.file = 'orphan-1.0.tar.gz'
+            $extra.layout = [pscustomobject]@{ scope = 'ext'; dir = 'orphan-1.0'; chains = @('msvc'); version = '1.0'; top = 'orphan-1.0' }
+            $m.archives = @($m.archives) + @($extra); $m };
+       rules = $null; files = $null },
+    @{ n = 'script and manifest disagree about the scope'; needle = 'but the manifest produces';
+       man = { param($m) ($m.archives | Where-Object { $_.component -eq 'tcllib' }).layout.scope = 'ext'; $m }; rules = $null; files = $null },
+    @{ n = 'two rows share one destination'; needle = 'share the destination';
+       man = { param($m) ($m.archives | Where-Object { $_.component -eq 'tkdnd' }).layout.dir = 'rl_json-0.17.8'; $m }; rules = $null; files = $null },
+    @{ n = 'manifest row without a layout'; needle = 'has no layout object';
+       man = { param($m) ($m.archives | Where-Object { $_.component -eq 'rl_json' }).PSObject.Properties.Remove('layout'); $m }; rules = $null; files = $null },
+    @{ n = 'manifest row without layout.dir'; needle = 'has no layout.dir';
+       man = { param($m) ($m.archives | Where-Object { $_.component -eq 'rl_json' }).layout.PSObject.Properties.Remove('dir'); $m }; rules = $null; files = $null },
+    @{ n = 'manifest scope no template covers'; needle = 'which no template covers';
+       man = { param($m) ($m.archives | Where-Object { $_.component -eq 'rl_json' }).layout.scope = 'nowhere'; $m }; rules = $null; files = $null },
+    @{ n = 'manifest is not readable JSON'; needle = 'is not readable JSON';
+       man = $null; rules = $null; files = $null; raw = '{ not json' },
+    @{ n = 'manifest yields no archives array'; needle = 'yielded no archives array';
+       man = $null; rules = $null; files = $null; raw = '{"schema": 2}' },
+    @{ n = 'layout rules declare no scopePaths'; needle = 'declare no scopePaths';
+       man = $null; rules = { param($r) $r.rules.PSObject.Properties.Remove('scopePaths'); $r }; files = $null },
+    @{ n = 'no script addresses anything'; needle = '0 script destinations harvested';
+       man = $null; rules = $null; files = @{ 'scripts/build-msvc-ext.bat' = 'rem nothing here' + "`n"; 'scripts/assemble-msvc-kit.ps1' = 'rem nothing here either' + "`n" } }
+)
+foreach ($lc in $lpCases) {
+    Write-LayoutFixture $lc.man $lc.rules $lc.files
+    if ($lc.raw) {
+        [System.IO.File]::WriteAllBytes((Join-Path $lpFix 'vendor\manifest.json'), $enc.GetBytes($lc.raw))
+    }
+    $r = Run-LayoutParity
+    Chk ($r.code -ne 0) ('rejects: ' + $lc.n + ' (exit ' + $r.code + ')')
+    Chk ($r.out -match [regex]::Escape($lc.needle)) ('  and names it (' + $lc.needle + ')')
+}
+Write-LayoutFixture $null $null $null
+$r = Run-LayoutParity
+Chk ($r.code -eq 0) ('the undamaged fixture passes again after all ' + $lpCases.Count + ' injections (exit ' + $r.code + ')')
+
+# ===========================================================================
 # the encoding gates, against the real repository and the real artifacts
 # ===========================================================================
 Say ''
