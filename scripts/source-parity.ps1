@@ -47,7 +47,7 @@
 # .github/workflows/encoding.yml runs this file and scripts/check-gates-selftest.ps1
 # carries its negative control (twelve injected defects, three of which guard the
 # "notation not understood" and "leg never ran" vacuous shapes).
-param([string]$RepoRel = '', [string]$DocRel = 'docs/SOURCES.md', [string]$ScriptRel = 'scripts/fetch-vendor.ps1')
+param([string]$RepoRel = '', [string]$DocRel = 'docs/SOURCES.md', [string]$ScriptRel = 'vendor/manifest.json')
 $ErrorActionPreference = 'Stop'
 # One level, not two: this file lives in scripts/, so the repository root is the
 # parent of $PSScriptRoot. The scratch copy computed the grandparent, which was
@@ -63,6 +63,22 @@ foreach ($pair in @(@($docFull, $DocRel), @($scrFull, $ScriptRel))) {
 $docText = $enc.GetString([System.IO.File]::ReadAllBytes($docFull)) -replace "`r`n", "`n"
 $scrText = $enc.GetString([System.IO.File]::ReadAllBytes($scrFull)) -replace "`r`n", "`n"
 $docLines = @($docText -split "`n")
+
+# The rows used to be harvested from scripts/fetch-vendor.ps1 with a regex over
+# its inline $Rows block. They now live in vendor/manifest.json (docs/NOTES.md
+# section 12), so they are parsed as JSON -- a real parser, not a regex that can
+# quietly match nothing. The regex harvest is gone with the inline table it read.
+$manifest = $null
+try { $manifest = $scrText | ConvertFrom-Json } catch {
+    Write-Output ('FINDING ' + $ScriptRel + ' is not readable JSON: ' + $_.Exception.Message)
+    Write-Output 'SOURCE-PARITY FAILED'
+    exit 1
+}
+if (-not $manifest.archives) {
+    Write-Output ('FINDING ' + $ScriptRel + ' yielded no archives array (must exist): nothing to compare')
+    Write-Output 'SOURCE-PARITY FAILED'
+    exit 1
+}
 
 # thousands separators used by the size column, built from code points so this
 # file stays ASCII-only like every other .ps1
@@ -86,28 +102,14 @@ function Test-SizeOnLine([string]$line, [string]$want) {
 }
 
 # --- harvest the manifest ---------------------------------------------------
-$rows = @([regex]::Matches($scrText, '@\{[^}]*\}'))
+$rows = @($manifest.archives)
 Write-Output ('manifest rows: ' + $rows.Count + '   document lines: ' + $docLines.Count)
 if ($rows.Count -eq 0) {
     Write-Output 'FINDING manifest yielded 0 rows (must be > 0): nothing to compare'
     Write-Output 'SOURCE-PARITY FAILED'
     exit 1
 }
-function Get-Field([string]$body, [string]$key) {
-    # deliberately no line anchor: a manifest row carries several assignments
-    $m = [regex]::Match($body, '\b' + [regex]::Escape($key) + "\s*=\s*'([^']*)'")
-    if ($m.Success) { return $m.Groups[1].Value }
-    return ''
-}
-function Get-NumField([string]$body, [string]$key) {
-    $m = [regex]::Match($body, '\b' + [regex]::Escape($key) + '\s*=\s*([0-9]+)')
-    if ($m.Success) { return $m.Groups[1].Value }
-    return ''
-}
-
 $findings = 0
-$need = @('c', 'f', 'k', 'u', 'd', 's')
-$pinKeys = @('pu', 'pd', 'pss')
 $statRows = 0
 $statUrls = 0
 $statDigests = 0
@@ -118,25 +120,29 @@ $statSameLine = 0
 $compNames = @()
 $scriptUrls = New-Object System.Collections.Generic.HashSet[string]
 
-foreach ($rm in $rows) {
-    $body = $rm.Value
-    $isMovable = [regex]::IsMatch($body, '\bmovable\s*=')
-    $keys = @($need)
-    if ($isMovable) { $keys = @($need + $pinKeys) }
+foreach ($a in $rows) {
+    $isMovable = [bool]$a.movable
     $rowMiss = @()
-    foreach ($k in $keys) { if ((Get-Field $body $k) -eq '' -and (Get-NumField $body $k) -eq '') { $rowMiss += $k } }
+    foreach ($k in @('component', 'file', 'kind', 'url', 'sha256', 'size')) {
+        if ($null -eq $a.$k -or [string]$a.$k -eq '') { $rowMiss += $k }
+    }
+    if ($isMovable) {
+        foreach ($k in @('pin_url', 'pin_sha256', 'pin_size')) {
+            if ($null -eq $a.$k -or [string]$a.$k -eq '') { $rowMiss += $k }
+        }
+    }
     if ($rowMiss.Count) {
-        $flat = ($body -replace '\s+', ' ')
+        $flat = ($a | ConvertTo-Json -Compress -Depth 4)
         Write-Output ('FINDING manifest row did not yield: ' + ($rowMiss -join ',') + '   row: ' + $flat.Substring(0, [Math]::Min(70, $flat.Length)))
         $findings++
         continue
     }
     $statRows++
-    $c = Get-Field $body 'c'
-    $f = Get-Field $body 'f'
-    $u = Get-Field $body 'u'
-    $d = Get-Field $body 'd'
-    $s = Get-NumField $body 's'
+    $c = [string]$a.component
+    $f = [string]$a.file
+    $u = [string]$a.url
+    $d = [string]$a.sha256
+    $s = [string]$a.size
     $compNames += $c
     [void]$scriptUrls.Add($u)
     if (-not $docText.Contains($u)) {
@@ -165,9 +171,9 @@ foreach ($rm in $rows) {
         $statSizes++
     }
     if ($isMovable) {
-        $pu = Get-Field $body 'pu'
-        $pd = Get-Field $body 'pd'
-        $pss = Get-NumField $body 'pss'
+        $pu = [string]$a.pin_url
+        $pd = [string]$a.pin_sha256
+        $pss = [string]$a.pin_size
         if (-not $docText.Contains($pu)) {
             Write-Output ('FINDING pinned URL not published in ' + $DocRel + ': ' + $pu + '   (' + $c + ')')
             $findings++
@@ -186,8 +192,7 @@ foreach ($rm in $rows) {
         }
         $statPins++
     }
-}
-Write-Output ('rows fully harvested: ' + $statRows + '   URLs: ' + $statUrls + '   digests: ' + $statDigests + '   sizes: ' + $statSizes + '   filenames: ' + $statFiles + '   pin triples: ' + $statPins)
+}Write-Output ('rows fully harvested: ' + $statRows + '   URLs: ' + $statUrls + '   digests: ' + $statDigests + '   sizes: ' + $statSizes + '   filenames: ' + $statFiles + '   pin triples: ' + $statPins)
 Write-Output ('rows whose size shares a document line with its digest: ' + $statSameLine + '/' + $statDigests)
 if ($statRows -eq 0) {
     Write-Output 'FINDING 0 rows harvested (must be > 0): the manifest notation is not understood'

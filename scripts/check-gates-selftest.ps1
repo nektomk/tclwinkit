@@ -598,29 +598,58 @@ $spDoc = @(
     ''
 ) -join "`n"
 
+# The rows are JSON now (vendor/manifest.json), so the fixture is a JSON file.
+# It keeps the same three components and the same deliberately-bare pinned digest
+# as the PowerShell table it replaced, so every injection below still asks the
+# same question about the same shape.
 $spScr = @(
-    '$Rows = @('
-    ("    @{ c = 'Tcl';  f = '$fTcl'; k = 'tgz'; t = 'tcl9.0.4/';")
-    ("       u = '$uTcl';")
-    ("       d = '$dTcl'; s = 11866337 },")
-    ("    @{ c = 'Img';  f = '$fImg'; k = 'tgz'; t = 'Img-2.1.2/';")
-    ("       u = '$uImg';")
-    ("       d = '$dImg'; s = 12544404 },")
-    ("    @{ c = 'tktreectrl'; f = '$fTt'; k = 'tgz'; t = ''; movable = `$true;")
-    ("       u = '$uTt';")
-    ("       d = '$dTt'; s = 998346;")
-    ("       pu = '$uPin';")
-    ("       pd = '$dPin'; pss = 999449 }")
-    ')'
+    '{'
+    '  "schema": 2,'
+    '  "archives": ['
+    '    {'
+    '      "component": "Tcl",'
+    ('      "file": "' + $fTcl + '",')
+    '      "kind": "tgz",'
+    ('      "url": "' + $uTcl + '",')
+    ('      "sha256": "' + $dTcl + '",')
+    '      "size": 11866337,'
+    '      "movable": false,'
+    '      "layout": { "scope": "core", "dir": "tcl9.0.4", "version": "9.0.4", "top": "tcl9.0.4" }'
+    '    },'
+    '    {'
+    '      "component": "Img",'
+    ('      "file": "' + $fImg + '",')
+    '      "kind": "tgz",'
+    ('      "url": "' + $uImg + '",')
+    ('      "sha256": "' + $dImg + '",')
+    '      "size": 12544404,'
+    '      "movable": false,'
+    '      "layout": { "scope": "ext", "dir": "Img-2.1.2", "version": "2.1.2", "top": "Img-2.1.2" }'
+    '    },'
+    '    {'
+    '      "component": "tktreectrl",'
+    ('      "file": "' + $fTt + '",')
+    '      "kind": "tgz",'
+    ('      "url": "' + $uTt + '",')
+    ('      "sha256": "' + $dTt + '",')
+    '      "size": 998346,'
+    '      "movable": true,'
+    ('      "pin_url": "' + $uPin + '",')
+    ('      "pin_sha256": "' + $dPin + '",')
+    '      "pin_size": 999449,'
+    '      "layout": { "scope": "ext", "dir": "tktreectrl-2.5.1", "version": "2.5.2", "top_prefix": "tktreectrl-" }'
+    '    }'
+    '  ]'
+    '}'
     ''
 ) -join "`n"
 
 function Write-Parity([string]$docTxt, [string]$scrTxt) {
     if (Test-Path -LiteralPath $spFix) { Remove-Item -LiteralPath $spFix -Recurse -Force }
     [void](New-Item -ItemType Directory -Force -Path (Join-Path $spFix 'docs'))
-    [void](New-Item -ItemType Directory -Force -Path (Join-Path $spFix 'scripts'))
+    [void](New-Item -ItemType Directory -Force -Path (Join-Path $spFix 'vendor'))
     [System.IO.File]::WriteAllBytes((Join-Path $spFix 'docs\SOURCES.md'), $enc.GetBytes(($docTxt -replace "`r`n", "`n")))
-    [System.IO.File]::WriteAllBytes((Join-Path $spFix 'scripts\fetch-vendor.ps1'), $enc.GetBytes(($scrTxt -replace "`r`n", "`n")))
+    [System.IO.File]::WriteAllBytes((Join-Path $spFix 'vendor\manifest.json'), $enc.GetBytes(($scrTxt -replace "`r`n", "`n")))
 }
 function Run-SourceParity {
     $prev2 = $ErrorActionPreference
@@ -641,7 +670,6 @@ $spTtLine = ((@($spDoc -split "`n") | Where-Object { $_.Contains($dTt) }) -join 
 Chk ($dPin.Length -eq 64 -and [char]::IsDigit($dPin[$dPin.Length - 1])) 'fixture: the pinned digest is 64 hex and ENDS IN A DIGIT'
 Chk ($spPinLine.Contains($dPin) -and -not $spPinLine.Contains([string][char]96)) 'fixture: that digest appears BARE (no backticks) next to its size'
 Chk ($spTtLine.Contains([string][char]96)) 'fixture: the branch digest is backticked, so only the pin line exercises the merge'
-
 Write-Parity $spDoc $spScr
 $r = Run-SourceParity
 Chk ($r.code -eq 0) ('valid fixture passes (exit ' + $r.code + ') -- without this the findings below prove nothing')
@@ -665,8 +693,8 @@ $spCases = @(
     @{ n = 'pinned URL not published';                 docMut = { param($di, $si) $di.Replace($uPin, 'gone') }; scrMut = $null; needle = 'pinned URL not published' },
     @{ n = 'pinned digest not published';              docMut = { param($di, $si) $di.Replace($dPin, 'gone') }; scrMut = $null; needle = 'pinned SHA-256 not published' },
     @{ n = 'pinned size off the pinned line';          docMut = { param($di, $si) $di.Replace(($dPin + '   999 449 B'), ($dPin + '   B')) }; scrMut = $null; needle = 'pinned size' },
-    @{ n = 'manifest row lost a field';                docMut = $null; scrMut = { param($si, $di) $si.Replace('; s = 11866337', '') }; needle = 'did not yield' },
-    @{ n = 'manifest notation unrecognised';           docMut = $null; scrMut = { param($si, $di) $si.Replace('@{', '[').Replace(' }', ']') }; needle = 'yielded 0 rows' },
+    @{ n = 'manifest row lost a field';                docMut = $null; scrMut = { param($si, $di) $si.Replace('"size": 11866337,', '') }; needle = 'did not yield' },
+    @{ n = 'manifest notation unrecognised';           docMut = $null; scrMut = { param($si, $di) $si.Replace('"archives"', '"archivez"') }; needle = 'yielded no archives array' },
     @{ n = 'map has no URL-bearing table rows';        docMut = { param($di, $si) $di.Replace($uTcl, 'gone').Replace($uImg, 'gone').Replace($uTt, 'gone') }; scrMut = $null; needle = '0 URL-bearing table rows' }
 )
 foreach ($sc in $spCases) {

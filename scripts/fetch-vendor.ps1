@@ -1,11 +1,12 @@
 # fetch-vendor.ps1 --
-#   Download the vendor archives listed in docs/SOURCES.md into vendor/ and
-#   verify each one before it is allowed to touch the build trees.
+#   Download the vendor archives into vendor/ and verify each one before it is
+#   allowed to touch the build trees. The rows come from vendor/manifest.json,
+#   which publishes them in docs/SOURCES.md.
 #
-#   Why this exists: vendor/ is not in git (67.65 MB, .gitignore), so this
-#   table is the whole interface between "public repository" and "buildable
-#   from source". A wrong archive that reaches the trees does not report
-#   itself as a download failure -- it shows up much later as an
+#   Why this exists: vendor/ is not in git (67.65 MB, .gitignore), so the
+#   manifest plus this script are the whole interface between "public repository"
+#   and "buildable from source". A wrong archive that reaches the trees does not
+#   report itself as a download failure -- it shows up much later as an
 #   incomprehensible configure error far from the cause, which is the same
 #   class of problem as a missing MSYSTEM (see docs/ENVIRONMENT.md).
 #
@@ -85,70 +86,49 @@ function Test-ArchiveShape([string]$Path, [string]$Kind, [string]$Top) {
     return ''
 }
 
-# comp, filename in vendor/, kind, top-level entry, URL, sha256, size
-$Rows = @(
-    @{ c = 'Tcl';        f = 'tcl9.0.4-src.tar.gz';   k = 'tgz'; t = 'tcl9.0.4/';
-       u = 'https://master.dl.sourceforge.net/project/tcl/Tcl/9.0.4/tcl9.0.4-src.tar.gz';
-       d = 'd0aed49230bc02a65c1e0229e65f34590a4b037ec40d546f32573b467f7551ea'; s = 11866337 },
-    @{ c = 'Tk';         f = 'tk9.0.4-src.tar.gz';    k = 'tgz'; t = 'tk9.0.4/';
-       u = 'https://downloads.sourceforge.net/tcl/tk9.0.4-src.tar.gz';
-       d = 'd7a146d2917eb8b5cc95276dbf0e3d03c7464d2b19c1675357857c989301dbb4'; s = 4613019 },
-    @{ c = 'tcllib';     f = 'tcllib-2.0.tar.xz';     k = 'txz'; t = 'tcllib-2.0/';
-       u = 'https://downloads.sourceforge.net/tcllib/tcllib-2.0.tar.xz';
-       d = '642c2c679c9017ab6fded03324e4ce9b5f4292473b62520e82aacebb63c0ce20'; s = 14872556 },
-    @{ c = 'tklib';      f = 'tklib-0.9.tar.xz';      k = 'txz'; t = 'tklib-0.9/';
-       u = 'https://downloads.sourceforge.net/tcllib/tklib-0.9.tar.xz';
-       d = 'b0258d1a5039d44ac0cde0b3a7ee0aa0d687acc9eb4d9c5f683f2cbffd26c6ca'; s = 6052704 },
-    @{ c = 'iwidgets';   f = 'iwidgets-4.1.1.tar.gz'; k = 'tgz'; t = 'iwidgets-4.1.1/';
-       u = 'https://deb.debian.org/debian/pool/main/i/iwidgets4/iwidgets4_4.1.1.orig.tar.gz';
-       d = '572fd8eed70786b1fbff6e7fec62eab7bd731beea074022d1b5a480ecf2df586'; s = 720630 },
-    @{ c = 'Img';        f = 'Img-2.1.2.tar.gz';      k = 'tgz'; t = 'Img-2.1.2/';
-       u = 'https://downloads.sourceforge.net/tkimg/Img-2.1.2.tar.gz';
-       d = '932d386142e5aaff74add63da283d0547f0515d6155b9a2b69b433f9c353271a'; s = 12544404 },
-    @{ c = 'TWAPI';      f = 'twapi-5.2.0-src.zip';   k = 'zip'; t = '';
-       u = 'https://github.com/apnadkarni/twapi/archive/refs/tags/v5.2.zip';
-       d = '9a0d84e20bb1493467ca0219596462f4feb1975a6a65fd4ec84f9e6b708eec4b'; s = 12102736 },
-    @{ c = 'dyncall';    f = 'dyncall-0.9.tar.gz';    k = 'tgz'; t = 'dyncall-0.9/';
-       u = 'https://www.dyncall.org/r0.9/dyncall-0.9.tar.gz';
-       d = '8a7628fd00b4e0acc952c5d9d03035de90f349d4d4dfdad4c48a037f2a0979f9'; s = 431660 },
-    @{ c = 'CAWT';       f = 'Cawt-3.1.1-User.zip';   k = 'zip'; t = 'Cawt-3.1.1-User/';
-       u = 'https://downloads.sourceforge.net/cawt/Cawt-3.1.1-User.zip';
-       d = 'e20b5ed87557d2b26ba6863fda3f9abbf554caf9713444b71e9a5a55ab27efeb'; s = 4398321 },
-    @{ c = 'rl_json';    f = 'rl_json-0.17.8.tar.gz'; k = 'tgz'; t = 'rl_json-v0.17.8/';
-       u = 'https://github.com/RubyLane/rl_json/releases/download/v0.17.8/rl_json-v0.17.8.tar.gz';
-       d = 'c470edb5c92d44c178a095e45cd1a7992c5db78a9650c18588cf5cbca7619e28'; s = 394235 },
-    @{ c = 'tkdnd';      f = 'tkdnd-2.9.5.tar.gz';    k = 'tgz'; t = 'tkdnd-tkdnd-release-test-v2.9.5/';
-       u = 'https://github.com/petasis/tkdnd/archive/refs/tags/tkdnd-release-test-v2.9.5.tar.gz';
-       d = '7ab2d1d7c0f57a5dc7f6d5542895b44762a31a01621c9d7f80f3bbd67c7bcc39'; s = 1365461 },
-    # movable upstreams: branch form (default, what the kits were built from)
-    # and commit-pinned form (-UsePins). t is left empty for these four on
-    # purpose: the top-level directory name is the ref, so it differs between
-    # the two forms (itk-main/ vs itk-e6974078.../), and a fixed expectation
-    # would reject the other form. Size + digest already imply the shape, so
-    # nothing weakens; the shape check earns its keep on rows where a wrong
-    # fetch could have a plausible size, which is the dyncall 200/HTML trap.
-    @{ c = 'tktreectrl'; f = 'tktreectrl-2.5.1.tar.gz'; k = 'tgz'; t = ''; movable = $true;
-       u = 'https://github.com/tcltk-depot/tktreectrl/archive/refs/heads/main.tar.gz';
-       d = 'fe7a7a28c9f2bc74427986d718158dcb040acde4e7f70fa29b4ab91f0d672578'; s = 998346;
-       pu = 'https://github.com/tcltk-depot/tktreectrl/archive/51498c7837193d621069d1159577392f2bfc1fb2.tar.gz';
-       pd = 'da93cc42438172f5faf1ec394a1fdc60872e3b5f1894b7d16cbce0207b23ae30'; pss = 999449 },
-    @{ c = 'mpexpr';     f = 'mpexpr-1.2-vc.tar.gz';  k = 'tgz'; t = ''; movable = $true;
-       u = 'https://github.com/tcl-mirror/mpexpr/archive/refs/heads/master.tar.gz';
-       d = 'b02c5401f7a610056a25ec31dcb6e9bba37fa615fd9a2bec05721fa47335fcc4'; s = 389336;
-       pu = 'https://github.com/tcl-mirror/mpexpr/archive/1d2bf28d360da53b820ee3c5ad10e848d1af8b50.tar.gz';
-       pd = '9c49c92a46ce62d51d1280d9dc648017ddb97300d822d66f9b2b789555e0ce6c'; pss = 389516 },
-    @{ c = 'TclReadLine'; f = 'TclReadLine.zip';      k = 'zip'; t = ''; movable = $true;
-       u = 'https://github.com/derijkp/TclReadLine/archive/refs/heads/master.zip';
-       d = '11da53cbbbddb7df9e3559d3013c87f5137a7d4e06c70ce367ce5c94404fb48b'; s = 12284;
-       pu = 'https://github.com/derijkp/TclReadLine/archive/8cad690349a3a6b418290bbdca111383519ba02e.zip';
-       pd = 'ffd7cd6ad4918878118496af2bec81a7b88313baec51c6fde037179718d8cea2'; pss = 12624 },
-    @{ c = 'itk';        f = 'itk-main-4.2.7.tar.gz'; k = 'tgz'; t = ''; movable = $true;
-       u = 'https://github.com/tcltk/itk/archive/refs/heads/main.tar.gz';
-       d = '54bd2e71e881af80cafb5f640ef4a9f5cd4547ed9636d00adedf5454ab5f3db8'; s = 178751;
-       pu = 'https://github.com/tcltk/itk/archive/e697407849b01d3498b56fc46e5a423690190954.tar.gz';
-       pd = 'd4db12ef9d984f11681b4bef544350184b13b63a17707f8334c45e2f5a16f301'; pss = 178944 }
-)
+# The rows live in vendor/manifest.json, the single source of the vendor
+# versions, digests and unpack layout (docs/NOTES.md section 12). They used to be
+# an inline $Rows table here, which made this file one of three authorities and
+# left source-parity.ps1 parsing PowerShell with a regex. The manifest is read
+# from the repository being verified (-Root), not from the one this file lives in.
+#
+# Row fields kept in the old short spelling so the verification loop below reads
+# unchanged:
+#   c component  f filename in vendor/  k kind  u URL  d sha256  s size
+#   t expected top-level entry inside the archive: layout.top + '/' when the row
+#     pins one, '' otherwise. The empty case is deliberate on movable rows
+#     (GitHub names the archive top after the ref, so the branch and the pinned
+#     form differ) and on TWAPI (its tag is v5.2 while its file is 5.2.0). Size
+#     and digest already imply the shape, so nothing weakens.
+#   movable  pu/pd/pss  the commit-pinned form, present on movable rows only
+function Read-ManifestRows([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { throw 'manifest missing: ' + $Path }
+    # Explicit UTF-8: the manifest carries no BOM, and PS 5.1 falls back to the
+    # machine ANSI code page for BOM-less files (same reason as update-manifest).
+    $m = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not $m.archives -or @($m.archives).Count -eq 0) {
+        throw 'manifest yielded 0 rows: ' + $Path
+    }
+    $out = @()
+    foreach ($a in $m.archives) {
+        $top = ''
+        if ($a.layout.top) { $top = $a.layout.top + '/' }
+        $row = @{
+            c = $a.component; f = $a.file; k = $a.kind; t = $top
+            u = $a.url; d = $a.sha256; s = [int]$a.size
+            movable = [bool]$a.movable
+        }
+        if ($a.movable) {
+            $row.pu = $a.pin_url
+            $row.pd = $a.pin_sha256
+            $row.pss = [int]$a.pin_size
+        }
+        $out += $row
+    }
+    return $out
+}
 
+$Rows = Read-ManifestRows (Join-Path $Root 'vendor\manifest.json')
 if (-not $VerifyOnly -and -not (Test-Path $Curl)) {
     throw 'curl.exe not found at ' + $Curl + '; see docs/SOURCES.md on transport'
 }
