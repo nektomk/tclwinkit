@@ -1254,6 +1254,74 @@ $r = Run-NoticesCheck
 Chk ($r.code -eq 0) ('the fixture passes again after all ' + $mnCases.Count + ' injections (exit ' + $r.code + ')')
 
 # ===========================================================================
+# gate 9: scripts/fetch-vendor.ps1 -- the manifest reader it shares
+# ===========================================================================
+# fetch-vendor.ps1 is the only script here that DOWNLOADS, so a full run of it
+# belongs to the sources job and not to this file. What this file proves is the
+# part that can run anywhere: how it reads the manifest. It reads it through
+# scripts/vendor-manifest.ps1, so a broken manifest must produce the SAME
+# named error every other reader produces -- and that is worth a gate, because
+# the alternative is a fetcher that fails with a null dereference on a
+# half-written manifest and says nothing about which file was wrong.
+#
+# The fixture needs no archives: the fetcher reads the manifest BEFORE it looks
+# at vendor/, so a manifest defect is reported before any download is even
+# considered.
+Say ''
+Say '=== gate 9: scripts/fetch-vendor.ps1 ==='
+$fvTool = Join-Path $Repo 'scripts/fetch-vendor.ps1'
+if (-not (Test-Path -LiteralPath $fvTool)) { Say ('FATAL: gate not found: ' + $fvTool); exit 1 }
+$fvFix = Join-Path $scratch 'fetch'
+[void](New-Item -ItemType Directory -Force -Path (Join-Path $fvFix 'scripts'))
+[void](New-Item -ItemType Directory -Force -Path (Join-Path $fvFix 'vendor'))
+function Write-FetchFixture([string]$manifestText, [switch]$NoManifest) {
+    foreach ($rel in @('scripts/fetch-vendor.ps1', 'scripts/vendor-manifest.ps1')) {
+        # The intermediate variable is load-bearing: $enc.GetBytes($x -replace ...)
+        # parses as GetBytes(byte[], index) and PowerShell cannot find that
+        # overload.
+        $src = (Get-Content -LiteralPath (Join-Path $Repo ($rel -replace '/', '\')) -Raw) -replace "`r`n", "`n"
+        [System.IO.File]::WriteAllBytes((Join-Path $fvFix ($rel -replace '/', '\')), $enc.GetBytes($src))
+    }
+    $mp = Join-Path $fvFix 'vendor\manifest.json'
+    if (Test-Path -LiteralPath $mp) { Remove-Item -LiteralPath $mp -Force }
+    if (-not $NoManifest) {
+        $mt = $manifestText -replace "`r`n", "`n"
+        [System.IO.File]::WriteAllBytes($mp, $enc.GetBytes($mt))
+    }
+}
+function Run-FetchVerify {
+    $prev5 = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $o5 = (& powershell -NoProfile -ExecutionPolicy Bypass -File $fvTool -VerifyOnly -Root $fvFix 2>&1 | Out-String)
+    $c5 = $LASTEXITCODE
+    $ErrorActionPreference = $prev5
+    return @{ code = $c5; out = [string]$o5 }
+}
+
+$fvGood = Get-Content -LiteralPath (Join-Path $Repo 'vendor/manifest.json') -Raw -Encoding UTF8
+Write-FetchFixture $fvGood
+$r = Run-FetchVerify
+# The fixture has no archives, so the fetcher reaches the verification loop and
+# reports every row missing -- which is the POINT: it got past the manifest.
+Chk ($r.out -notmatch 'vendor manifest') '  and read the manifest without an error'
+Chk ($r.out -match 'missing 15') '  and went on to verify the archives it found none of'
+
+$fvCases = @(
+    @{ n = 'the manifest is missing';           raw = ''; noManifest = $true; needle = 'vendor manifest missing' },
+    @{ n = 'the manifest is not readable JSON'; raw = '{ not json'; noManifest = $false; needle = 'not readable JSON' },
+    @{ n = 'the manifest has no archives array'; raw = '{"schema": 2}'; noManifest = $false; needle = 'yielded no archives array' }
+)
+foreach ($fc in $fvCases) {
+    if ($fc.noManifest) { Write-FetchFixture '' -NoManifest } else { Write-FetchFixture $fc.raw }
+    $r = Run-FetchVerify
+    Chk ($r.code -ne 0) ('rejects: ' + $fc.n + ' (exit ' + $r.code + ')')
+    Chk ($r.out -match [regex]::Escape($fc.needle)) ('  and names it (' + $fc.needle + ')')
+}
+Write-FetchFixture $fvGood
+$r = Run-FetchVerify
+Chk ($r.out -notmatch 'vendor manifest') ('the fixture reads the manifest again after all ' + $fvCases.Count + ' injections')
+
+# ===========================================================================
 # the encoding gates, against the real repository and the real artifacts
 # ===========================================================================
 Say ''

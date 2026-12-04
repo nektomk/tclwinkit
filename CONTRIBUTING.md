@@ -273,7 +273,8 @@ notices check, dry unpack — and it
 is the canary). `.github/workflows/sources.yml` runs only when one of the
 vendor / patching inputs actually changed: `scripts/fetch-vendor.ps1`,
 `scripts/unpack-vendor.ps1`, `scripts/vendor-layout.json`,
-`scripts/apply-patches.ps1`, `scripts/make-patches.ps1`, `patches/**`,
+`scripts/apply-patches.ps1`, `scripts/make-patches.ps1`,
+`scripts/vendor-manifest.ps1`, `patches/**`,
 `vendor/manifest.json`, or `.gitattributes`. `docs/SOURCES.md` deliberately is
 **not** a trigger — its manifest rows live in `vendor/manifest.json` and the
 parity check runs in the encoding job. The 15 archives are cached between runs

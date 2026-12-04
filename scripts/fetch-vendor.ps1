@@ -57,6 +57,11 @@ if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
 $Vendor = Join-Path $Root 'vendor'
 $Curl   = Join-Path $env:SystemRoot 'System32\curl.exe'
 
+# The shared manifest reader. Dot-sourced from THIS repository (the helper is
+# code), while the manifest it reads is the one under -Root (the data) -- see
+# the note above Read-ManifestRows.
+. (Join-Path $PSScriptRoot 'vendor-manifest.ps1')
+
 function Get-ShaHex([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower()
 }
@@ -92,6 +97,12 @@ function Test-ArchiveShape([string]$Path, [string]$Kind, [string]$Top) {
 # left source-parity.ps1 parsing PowerShell with a regex. The manifest is read
 # from the repository being verified (-Root), not from the one this file lives in.
 #
+# The manifest is read through the shared reader (scripts/vendor-manifest.ps1),
+# so a missing file, an unreadable JSON and a manifest with no rows are NAMED
+# errors here as everywhere else. Note the two roots: the HELPER is the one
+# next to this script -- it is code -- while the MANIFEST is the one under -Root
+# -- it is data, and -Root may be a different checkout entirely.
+#
 # Row fields kept in the old short spelling so the verification loop below reads
 # unchanged:
 #   c component  f filename in vendor/  k kind  u URL  d sha256  s size
@@ -101,16 +112,10 @@ function Test-ArchiveShape([string]$Path, [string]$Kind, [string]$Top) {
 #     form differ) and on TWAPI (its tag is v5.2 while its file is 5.2.0). Size
 #     and digest already imply the shape, so nothing weakens.
 #   movable  pu/pd/pss  the commit-pinned form, present on movable rows only
-function Read-ManifestRows([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { throw 'manifest missing: ' + $Path }
-    # Explicit UTF-8: the manifest carries no BOM, and PS 5.1 falls back to the
-    # machine ANSI code page for BOM-less files (same reason as update-manifest).
-    $m = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (-not $m.archives -or @($m.archives).Count -eq 0) {
-        throw 'manifest yielded 0 rows: ' + $Path
-    }
+function Read-ManifestRows {
+    $m = Get-VendorManifest -Root $Root -ManifestRel 'vendor/manifest.json'
     $out = @()
-    foreach ($a in $m.archives) {
+    foreach ($a in @($m.archives)) {
         $top = ''
         if ($a.layout.top) { $top = $a.layout.top + '/' }
         $row = @{
@@ -128,7 +133,7 @@ function Read-ManifestRows([string]$Path) {
     return $out
 }
 
-$Rows = Read-ManifestRows (Join-Path $Root 'vendor\manifest.json')
+$Rows = Read-ManifestRows
 if (-not $VerifyOnly -and -not (Test-Path $Curl)) {
     throw 'curl.exe not found at ' + $Curl + '; see docs/SOURCES.md on transport'
 }
