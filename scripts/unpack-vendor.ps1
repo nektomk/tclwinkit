@@ -97,11 +97,14 @@ if (-not (Test-Path -LiteralPath $RulesPath)) { throw 'layout rules missing: ' +
 # templates and the marker name come from vendor-layout.json, which no longer
 # duplicates the row. Explicit UTF-8 for both: PS 5.1 falls back to the ANSI
 # code page for a BOM-less file, and the manifest is BOM-less by rule.
-$Manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-if (-not $Manifest.archives -or @($Manifest.archives).Count -eq 0) {
-    throw 'manifest yielded 0 rows: ' + $ManifestPath
-}
-$Layout = Get-Content -LiteralPath $RulesPath -Raw -Encoding UTF8 | ConvertFrom-Json
+# The manifest is read through the shared reader (scripts/vendor-manifest.ps1),
+# so the error handling -- a missing file, an unreadable JSON, a manifest with
+# no archives -- is the same everywhere and is NAMED. The rules file is read
+# here directly: it is not the manifest, and the helper only exposes the
+# manifest.
+. (Join-Path $PSScriptRoot 'vendor-manifest.ps1')
+$Manifest = Get-VendorManifest -Root $Root
+$Layout = Get-VendorRules -Root $Root
 $ScopePaths = $Layout.rules.scopePaths
 $MarkerName = $Layout.rules.marker
 if (-not $ScopePaths -or -not $MarkerName) { throw 'layout rules incomplete (scopePaths/marker): ' + $RulesPath }

@@ -103,7 +103,6 @@ $Manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | Convert
 if ($Manifest.schema -ne 1) { throw 'unsupported patches.json schema: ' + $Manifest.schema }
 if ($Manifest.canon.eol -ne 'lf') { throw 'canon.eol must be "lf", got: ' + $Manifest.canon.eol }
 if ($Manifest.canon.encoding -ne 'utf-8') { throw 'canon.encoding must be "utf-8", got: ' + $Manifest.canon.encoding }
-
 # The chain list comes from step 1's map, not from a literal here: if a third
 # chain ever appears, the patch set follows. The outer @() is load-bearing, not
 # decoration: PowerShell folds a one-element @(...) produced by an if/else into
@@ -118,12 +117,20 @@ foreach ($c in $Chains) {
 }
 
 $MarkerName = $Manifest.rules.marker
+# The vendor manifest is read through the shared reader
+# (scripts/vendor-manifest.ps1), so the error handling is the same here, in
+# unpack-vendor.ps1 and in the other readers, and it is NAMED: a missing file,
+# an unreadable JSON or a manifest with no archives is a message about the
+# manifest, not a null that surfaces later as a missing directory.
+. (Join-Path $PSScriptRoot 'vendor-manifest.ps1')
+$VendorManifest = Get-VendorManifest -Root $Root
+
 # The per-archive rows live in the vendor manifest since schema 2 (docs/NOTES.md
 # section 12.2); vendor-layout.json keeps only the path templates. The rows are
 # projected onto the shape the tree helpers below expect, so a patch entry can
 # keep naming its component and a tree path stays a function of scope+dir.
 $ByComponent = @{}
-foreach ($a in @((Get-Content -LiteralPath $VendorManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json).archives)) {
+foreach ($a in @($VendorManifest.archives)) {
     if (-not $a.layout) { throw 'vendor manifest row ' + $a.component + ' has no layout object' }
     $ByComponent[$a.component] = [pscustomobject]@{
         component = $a.component; archive = $a.file; scope = $a.layout.scope; dir = $a.layout.dir

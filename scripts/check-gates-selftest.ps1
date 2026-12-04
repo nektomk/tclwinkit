@@ -1010,6 +1010,115 @@ $r = Run-LayoutParity
 Chk ($r.code -eq 0) ('the undamaged fixture passes again after all ' + $lpCases.Count + ' injections (exit ' + $r.code + ')')
 
 # ===========================================================================
+# gate 7: scripts/vendor-manifest.ps1 -- the shared reader
+# ===========================================================================
+# The helper exists so the build scripts stop repeating directory names, and
+# that is only worth anything if it returns EXACTLY the paths the scripts
+# hardcode today. So this gate asserts the paths against literals that were
+# read out of the build scripts -- not out of the manifest, which would make
+# the assertion circular.
+#
+# It also asserts the thing that makes the helper worth having: the three
+# version-like values stay INDEPENDENT. tktreectrl's tree declares 2.5.2 while
+# its archive and its directory say 2.5.1, so a helper that derived the
+# directory from the version, or the version from the directory, would answer
+# 2.5.1 for all three.
+Say ''
+Say '=== gate 7: scripts/vendor-manifest.ps1 ==='
+$vmTool = Join-Path $Repo 'scripts/vendor-manifest.ps1'
+if (-not (Test-Path -LiteralPath $vmTool)) { Say ('FATAL: helper not found: ' + $vmTool); exit 1 }
+
+# The paths the build scripts hardcode today. The source of each is named:
+# msvc-env.bat, build-msvc-ext2.bat, build-docs-artifact.ps1,
+# assemble-msvc-kit.ps1, make-licenses.ps1.
+$vmPaths = @(
+    @{ c = 'Tcl';         chain = 'msvc';  p = 'build\msvc\tcl9.0.4' },
+    @{ c = 'Tcl';         chain = 'mingw'; p = 'build\mingw\tcl9.0.4' },
+    @{ c = 'Tk';          chain = 'msvc';  p = 'build\msvc\tk9.0.4' },
+    @{ c = 'Tk';          chain = 'mingw'; p = 'build\mingw\tk9.0.4' },
+    @{ c = 'tcllib';      chain = 'msvc';  p = 'build\common\tcllib-2.0' },
+    @{ c = 'tklib';       chain = 'msvc';  p = 'build\common\tklib-0.9' },
+    @{ c = 'iwidgets';    chain = 'msvc';  p = 'build\common\iwidgets-4.1.1' },
+    @{ c = 'CAWT';        chain = 'msvc';  p = 'build\common\cawt-3.1.1' },
+    @{ c = 'TclReadLine'; chain = 'msvc';  p = 'build\common\TclReadLine' },
+    @{ c = 'Img';         chain = 'msvc';  p = 'build\msvc\ext\Img-2.1.2' },
+    @{ c = 'Img';         chain = 'mingw'; p = 'build\mingw\ext\Img-2.1.2' },
+    @{ c = 'TWAPI';       chain = 'msvc';  p = 'build\msvc\ext\twapi-5.2.0' },
+    @{ c = 'dyncall';     chain = 'msvc';  p = 'build\msvc\ext\dyncall-0.9' },
+    @{ c = 'rl_json';     chain = 'msvc';  p = 'build\msvc\ext\rl_json-0.17.8' },
+    @{ c = 'tkdnd';       chain = 'msvc';  p = 'build\msvc\ext\tkdnd-2.9.5' },
+    @{ c = 'tktreectrl';  chain = 'msvc';  p = 'build\msvc\ext\tktreectrl-2.5.1' },
+    @{ c = 'mpexpr';      chain = 'msvc';  p = 'build\msvc\ext\mpexpr' },
+    @{ c = 'itk';         chain = 'msvc';  p = 'build\msvc\ext\itk-4.2.7' }
+)
+$vmProv = @(
+    @{ p = 'itcl4.3.8';          e = 'build\msvc\tcl9.0.4\pkgs\itcl4.3.8' },
+    @{ p = 'thread3.0.6';        e = 'build\msvc\tcl9.0.4\pkgs\thread3.0.6' },
+    @{ p = 'tdbcsqlite3-1.1.13'; e = 'build\msvc\tcl9.0.4\pkgs\tdbcsqlite3-1.1.13' }
+)
+
+# The helper is dot-sourced into this process, so its functions land here.
+. $vmTool
+$vmFail = 0
+foreach ($e in $vmPaths) {
+    $got = Get-VendorDir -Component $e.c -Chain $e.chain -Root $Repo
+    $rel = $got.Substring($Repo.Length + 1)
+    if ($rel -cne $e.p) {
+        Say ('      MISMATCH ' + $e.c + ' ' + $e.chain + ': expected ' + $e.p + ' got ' + $rel)
+        $vmFail++
+    }
+}
+Chk ($vmFail -eq 0) ('the helper returns the paths the build scripts hardcode (' + $vmPaths.Count + ' cases)')
+foreach ($x in $vmProv) {
+    $got = Get-ProviderDir -Provider 'Tcl' -Package $x.p -Chain 'msvc' -Root $Repo
+    $rel = $got.Substring($Repo.Length + 1)
+    if ($rel -cne $x.e) {
+        Say ('      PROVIDER MISMATCH ' + $x.p + ': expected ' + $x.e + ' got ' + $rel)
+        $vmFail++
+    }
+}
+Chk ($vmFail -eq 0) ('and the provided packages resolve inside their provider (' + $vmProv.Count + ' cases)')
+
+# The three version-like values stay independent.
+$vmDir = Get-VendorDirName -Component 'tktreectrl' -Root $Repo
+$vmVer = Get-VendorVersion -Component 'tktreectrl' -Root $Repo
+$vmFile = (Get-VendorRow -Component 'tktreectrl' -Root $Repo).file
+Chk ($vmDir -ceq 'tktreectrl-2.5.1') ('the directory name is the layout.dir (got ' + $vmDir + ')')
+Chk ($vmVer -ceq '2.5.2') ('the declared version is the layout.version (got ' + $vmVer + ')')
+Chk ($vmFile -ceq 'tktreectrl-2.5.1.tar.gz') ('the archive name is the file field (got ' + $vmFile + ')')
+Chk ($vmDir -cne $vmVer) 'the directory name and the declared version differ (they must not be merged)'
+
+# The two roots are not mixed up: apply-patches.ps1 and make-patches.ps1 read
+# the manifest from -Root (a throwaway copy of the trees) while the rules live
+# next to the script, in the repository.
+$vmAlt = Join-Path $scratch 'alt-rules'
+[void](New-Item -ItemType Directory -Force -Path (Join-Path $vmAlt 'scripts'))
+$vmAltRules = Get-Content -LiteralPath (Join-Path $Repo 'scripts/vendor-layout.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$vmAltRules.rules.scopePaths.ext = 'build/{chain}/EXT-ELSEWHERE'
+[System.IO.File]::WriteAllText((Join-Path $vmAlt 'scripts\vendor-layout.json'), ($vmAltRules | ConvertTo-Json -Depth 8), $enc)
+$vmAltPath = Get-VendorDir -Component 'itk' -Chain 'msvc' -Root $Repo -RulesRoot $vmAlt
+Chk ($vmAltPath.Substring($Repo.Length + 1) -ceq 'build\msvc\EXT-ELSEWHERE\itk-4.2.7') 'the rules root is honoured separately from the tree root'
+
+# The named errors: a missing manifest, an unreadable one, a package the row
+# does not provide, a scope no template covers.
+$vmErr = 0
+function Vm-ExpectThrow([scriptblock]$sb, [string]$needle) {
+    try { $null = & $sb; return 1 } catch {
+        if ($_.Exception.Message -notlike ('*' + $needle + '*')) { return 1 }
+        return 0
+    }
+}
+$vmErr += Vm-ExpectThrow { Get-VendorManifest -Root (Join-Path $scratch 'no-such-root') } 'vendor manifest missing'
+$vmErr += Vm-ExpectThrow { Get-ProviderDir -Provider 'Tcl' -Package 'nosuch' -Root $Repo } 'does not provide'
+$vmErr += Vm-ExpectThrow { Get-VendorScopePath -Scope 'nowhere' -Root $Repo } 'no path template for scope'
+Chk ($vmErr -eq 0) ('the helper names every failure it reports (3 cases)')
+
+# An unknown component is NOT an error: Get-VendorRow returns $null, by
+# contract. A caller that cannot accept a null checks for it.
+Chk ($null -eq (Get-VendorRow -Component 'Nope' -Root $Repo)) 'an unknown component returns null'
+Chk ($null -eq (Get-VendorRow -Component 'tcl' -Root $Repo)) 'the component lookup is case-sensitive (tcl != Tcl)'
+
+# ===========================================================================
 # the encoding gates, against the real repository and the real artifacts
 # ===========================================================================
 Say ''

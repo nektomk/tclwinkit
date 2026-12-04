@@ -92,8 +92,14 @@ $Manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | Convert
 if (-not $Manifest.entries -or @($Manifest.entries).Count -eq 0) { throw 'patches.json declares no entries' }
 if ($Manifest.canon.eol -ne 'lf') { throw 'patches.json canon.eol must be "lf", got: ' + $Manifest.canon.eol }
 
+# The vendor manifest is read through the shared reader
+# (scripts/vendor-manifest.ps1), so the error handling is the same here, in
+# unpack-vendor.ps1 and in apply-patches.ps1, and it is NAMED.
+. (Join-Path $PSScriptRoot 'vendor-manifest.ps1')
+$VendorManifest = Get-VendorManifest -Root $Root
+
 $ByComponent = @{}
-foreach ($a in @((Get-Content -LiteralPath $VendorManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json).archives)) {
+foreach ($a in @($VendorManifest.archives)) {
     if (-not $a.layout) { throw 'vendor manifest row ' + $a.component + ' has no layout object' }
     $ByComponent[$a.component] = [pscustomobject]@{ scope = $a.layout.scope; dir = $a.layout.dir }
 }
