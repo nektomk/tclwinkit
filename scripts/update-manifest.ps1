@@ -1,17 +1,17 @@
 # update-manifest.ps1 --
 #   Refresh vendor/manifest.json when a new version of a vendor archive is fetched.
-#   Re-measures size/sha256, follows the version inside top_dir when the row pins
-#   one, and stops with a diagnosis when the archive changed shape instead of
-#   silently substituting. kind, patch_chains, movable, url and the component name
-#   are hand-maintained: this script never rewrites them, so a change there means
-#   editing the manifest by hand.
+#   Re-measures size/sha256, follows the version inside layout.top when the row pins
+#   one, moves layout.dir with it, and stops with a diagnosis when the archive
+#   changed shape instead of silently substituting. kind, patch_chains, movable,
+#   url, layout.scope, layout.chains and the component name are hand-maintained:
+#   this script never rewrites them, so a change there means editing the manifest
+#   by hand.
 #
-#   What this file is NOT: scripts/fetch-vendor.ps1 remains the authority the
-#   build actually runs (source-parity.ps1 reads its rows), and no build or
-#   gate script reads vendor/manifest.json -- sources.yml uses its bytes only as
-#   part of the vendor cache key. Keeping the two in step is manual until the
-#   rows move here; -VerifyOnly checks this manifest against vendor/, not
-#   against fetch-vendor.ps1.
+#   What this file is NOT: the authority for WHICH files are fetched. The rows
+#   live in vendor/manifest.json, which scripts/fetch-vendor.ps1 reads and
+#   scripts/unpack-vendor.ps1 reads for the unpack layout; this script is the
+#   writer that keeps that file honest after a bump. -VerifyOnly checks the
+#   manifest against vendor/, not against anything else.
 #
 #   Usage:
 #     scripts\update-manifest.ps1 -Component Tcl -Version 9.0.5
@@ -122,16 +122,15 @@ $structuralChanges = @()
 # same numeric substitution the file name got, not the recorded value verbatim.
 # Comparing verbatim aborted the ten versioned rows -- which is the case this
 # script exists for (measured 2026-11-27 against a synthetic tcl9.0.5 tar.gz).
-# Rows recorded as "" carry no expectation on purpose: four are the movable rows
-# (same reason fetch-vendor.ps1 leaves t = '' there: GitHub names the archive top
-# after the ref, so the branch and the pinned form differ and a fixed expectation
-# would reject one of them); TWAPI's tag is v5.2 while its file is 5.2.0, so its
-# top cannot be derived from the version either. With no expectation nothing is
-# compared and nothing is written.
-$expectedTop = $entry.top_dir
+# Rows recorded with top_prefix carry no expectation on purpose: four are the
+# movable rows (GitHub names the archive top after the ref, so the branch and the
+# pinned form differ and a fixed expectation would reject one of them); TWAPI's
+# tag is v5.2 while its file is 5.2.0, so its top cannot be derived from the
+# version either. With no expectation nothing is compared and nothing is written.
+$expectedTop = $entry.layout.top
 if ($expectedTop) { $expectedTop = $expectedTop -replace '\d+(\.\d+)*', $Version }
-if ($expectedTop -and $newTop -ne $expectedTop) {
-    $structuralChanges += 'top_dir changed from "' + $entry.top_dir + '" (bump expectation "' + $expectedTop + '") to "' + $newTop + '"'
+if ($expectedTop -and $newTop -ne ($expectedTop + '/')) {
+    $structuralChanges += 'layout.top changed from "' + $entry.layout.top + '" (bump expectation "' + $expectedTop + '/") to "' + $newTop + '"'
 }
 
 if ($structuralChanges.Count -gt 0) {
@@ -143,15 +142,19 @@ if ($structuralChanges.Count -gt 0) {
 }
 
 $oldFile = $entry.file
-$oldTop = $entry.top_dir
+$oldTop = $entry.layout.top
 $entry.file = $newFile
 $entry.size = $newSize
 $entry.sha256 = $newSha
-# A row recorded as "" is never filled from a probe: that would pin whichever
-# ref form happened to be on disk for a movable row, or the un-derivable tag form
-# for TWAPI (see the guard above). A versioned row follows the bump.
+# A row carrying top_prefix is never filled from a probe: that would pin
+# whichever ref form happened to be on disk for a movable row, or the
+# un-derivable tag form for TWAPI (see the guard above). A row with a fixed top
+# follows the bump, and its unpack directory does too, because layout.dir is a
+# path built from the same numbers.
 $hadTop = [bool] $oldTop
-if ($hadTop) { $entry.top_dir = $newTop }
+if ($hadTop) { $entry.layout.top = $newTop.TrimEnd('/') }
+$oldDir = $entry.layout.dir
+$entry.layout.dir = $oldDir -replace '\d+(\.\d+)*', $Version
 
 # Patch the changed fields inside this component's entry in the raw text
 # rather than re-rendering the object: ConvertTo-Json cannot reproduce the
@@ -163,16 +166,32 @@ if ($hadTop) { $entry.top_dir = $newTop }
 # value written is taken from $entry, which came from the same parse, so key
 # order, quoting style and everything else stay untouched.
 $text = [System.IO.File]::ReadAllText($ManifestPath, [System.Text.UTF8Encoding]::new($false))
-$blockRe = '(\{[^{}]*"component":\s*"' + [regex]::Escape($Component) + '"[^{}]*\})'
-$bm = [regex]::Match($text, $blockRe)
-if (-not $bm.Success) { throw 'could not locate the ' + $Component + ' entry block in ' + $ManifestPath }
-$block = $bm.Value
+# schema 2 gave every row a nested "layout" object, so the old [^{}]* body no
+# longer matches anything: a row is now a brace pair that CONTAINS one. The
+# block is located by its opening brace before "component", then closed by
+# brace counting, which is exact for this file (strings here carry no braces).
+$head = '"component":\s*"' + [regex]::Escape($Component) + '"'
+$hm = [regex]::Match($text, $head)
+if (-not $hm.Success) { throw 'could not locate the ' + $Component + ' component line in ' + $ManifestPath }
+$start = $text.LastIndexOf('{', $hm.Index)
+if ($start -lt 0) { throw 'could not locate the ' + $Component + ' entry block opening brace in ' + $ManifestPath }
+$depth = 0; $end = -1
+for ($i = $start; $i -lt $text.Length; $i++) {
+    $ch = $text[$i]
+    if ($ch -eq '{') { $depth++ }
+    elseif ($ch -eq '}') { $depth--; if ($depth -eq 0) { $end = $i; break } }
+}
+if ($end -lt 0) { throw 'unbalanced braces while reading the ' + $Component + ' entry block in ' + $ManifestPath }
+$block = $text.Substring($start, $end - $start + 1)
 $newBlock = $block
 $newBlock = [regex]::Replace($newBlock, '(?<![a-z_])"file":\s*"[^"]*"', '"file": "' + $entry.file + '"')
 $newBlock = [regex]::Replace($newBlock, '(?<![a-z_])"size":\s*[0-9]+', '"size": ' + $entry.size)
 $newBlock = [regex]::Replace($newBlock, '(?<!pin_)"sha256":\s*"[^"]*"', '"sha256": "' + $entry.sha256 + '"')
+# layout.dir follows every bump: it is a path built from the same numbers the
+# file name carries. layout.top follows only when the row pins one.
+$newBlock = [regex]::Replace($newBlock, '"dir":\s*"[^"]*"', '"dir": "' + $entry.layout.dir + '"')
 if ($hadTop) {
-    $newBlock = [regex]::Replace($newBlock, '"top_dir":\s*"[^"]*"', '"top_dir": "' + $entry.top_dir + '"')
+    $newBlock = [regex]::Replace($newBlock, '"top":\s*"[^"]*"', '"top": "' + $entry.layout.top + '"')
 }
 $text = $text.Replace($block, $newBlock)
 
@@ -192,8 +211,11 @@ $check = ([System.IO.File]::ReadAllText($ManifestPath, [System.Text.UTF8Encoding
 if ($check.file -ne $entry.file -or [string]$check.size -ne [string]$entry.size -or $check.sha256 -ne $entry.sha256) {
     throw 'manifest was written but does not read back with the new values for ' + $Component
 }
-if ($hadTop -and $check.top_dir -ne $entry.top_dir) {
-    throw 'manifest was written but top_dir did not change for ' + $Component
+if ($hadTop -and $check.layout.top -ne $entry.layout.top) {
+    throw 'manifest was written but layout.top did not change for ' + $Component
+}
+if ($check.layout.dir -ne $entry.layout.dir) {
+    throw 'manifest was written but layout.dir did not change for ' + $Component
 }
 
 $Component + ' updated: ' + $oldFile + ' -> ' + $newFile
