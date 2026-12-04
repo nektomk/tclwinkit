@@ -908,14 +908,24 @@ if (-not (Test-Path -LiteralPath $lpTool)) { Say ('FATAL: gate not found: ' + $l
 $lpFix = Join-Path $scratch 'layout'
 
 # The four trees the fixture's scripts address, and the scripts that do it.
+# The third script uses the SECOND addressing form -- Join-Path <scope>
+# 'name\...' -- because a script may name a vendor tree either way. Measured
+# 2026-12-04: the gate understood only the first form, and when the
+# assemble scripts were translated onto the manifest helper it reported
+# tklib, iwidgets and TclReadLine as addressed by nobody -- while
+# make-licenses.ps1 was addressing all three through this very form.
 $lpFiles = @{
     'scripts/build-msvc-ext.bat' = 'set X=%EXT%\rl_json-0.17.8' + "`n" + 'set Y=%EXT%\tkdnd-2.9.5' + "`n"
     'scripts/assemble-msvc-kit.ps1' = '$Ext = "$Root\build\msvc\ext"' + "`n" +
                                        '$Common = "$Root\build\common"' + "`n" +
                                        'Copy-Item "$Ext\twapi-5.2.0\library\*.tcl" x' + "`n" +
                                        'Copy-Item "$Common\tcllib-2.0\modules\*" y' + "`n"
+    'scripts/make-licenses.ps1' = '$common = Join-Path $Repo ''build\common''' + "`n" +
+                                  '$ext = Join-Path $Repo ''build\msvc\ext''' + "`n" +
+                                  '$Copy = @{ ''tklib/license.terms'' = (Join-Path $common ''tklib-0.9\license.terms'') }' + "`n" +
+                                  '$Copy = @{ ''twapi/LICENSE'' = (Join-Path $ext ''twapi-5.2.0\LICENSE'') }' + "`n"
 }
-$lpKeep = @('rl_json', 'tkdnd', 'TWAPI', 'tcllib')
+$lpKeep = @('rl_json', 'tkdnd', 'TWAPI', 'tcllib', 'tklib')
 
 function Write-LayoutFixture($mutManifest, $mutRules, $mutFiles) {
     if (Test-Path -LiteralPath $lpFix) { Remove-Item -LiteralPath $lpFix -Recurse -Force }
@@ -954,9 +964,13 @@ Write-LayoutFixture $null $null $null
 $r = Run-LayoutParity
 Chk ($r.code -eq 0) ('valid fixture passes (exit ' + $r.code + ') -- without this the findings below prove nothing')
 if ($r.code -ne 0) { foreach ($ln in ($r.out -split "`r?`n")) { if ($ln.Trim()) { Say ('      | ' + $ln.Trim()) } } }
-Chk ($r.out -match 'manifest destinations: 4') '  and harvested the 4 manifest destinations (a count of 0 means the notation was not understood)'
-Chk ($r.out -match 'script destinations: 4') '  and harvested the 4 script destinations'
+Chk ($r.out -match 'manifest destinations: 5') '  and harvested the 5 manifest destinations (a count of 0 means the notation was not understood)'
+Chk ($r.out -match 'script destinations: 5') '  and harvested the 5 script destinations'
 Chk ($r.out -match 'LAYOUT-PARITY OK') '  and printed the success verdict'
+# The baseline fails by NAME if the gate cannot see the Join-Path form:
+# tklib is addressed ONLY that way in the fixture, so a gate that understands
+# one form reports "which no build script addresses" and the baseline fails.
+Chk ($r.out -notmatch 'tklib') '  and did not lose the Join-Path-addressed tree'
 
 # Eleven branches. The last one is a vacuity guard: it asks what happens when
 # the script side understands nothing at all, which is the case a parity check
@@ -994,7 +1008,9 @@ $lpCases = @(
     @{ n = 'layout rules declare no scopePaths'; needle = 'declare no scopePaths';
        man = $null; rules = { param($r) $r.rules.PSObject.Properties.Remove('scopePaths'); $r }; files = $null },
     @{ n = 'no script addresses anything'; needle = '0 script destinations harvested';
-       man = $null; rules = $null; files = @{ 'scripts/build-msvc-ext.bat' = 'rem nothing here' + "`n"; 'scripts/assemble-msvc-kit.ps1' = 'rem nothing here either' + "`n" } }
+       man = $null; rules = $null; files = @{ 'scripts/build-msvc-ext.bat' = 'rem nothing here' + "`n";
+                  'scripts/assemble-msvc-kit.ps1' = 'rem nothing here either' + "`n";
+                  'scripts/make-licenses.ps1' = 'rem nothing here either' + "`n" } }
 )
 foreach ($lc in $lpCases) {
     Write-LayoutFixture $lc.man $lc.rules $lc.files

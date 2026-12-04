@@ -209,6 +209,23 @@ foreach ($p in $prefixMap) { $prefixScope[$p.pre] = $p.scope }
 $sortedPrefixes = @($prefixMap | Sort-Object -Property @{ Expression = { $_.pre.Length } } -Descending)
 $prefixRe = '(?<pre>' + (($sortedPrefixes | ForEach-Object { [regex]::Escape($_.pre) }) -join '|') + ')[/\\](?<name>[A-Za-z_][A-Za-z0-9_.-]*)'
 
+# The SECOND way a script names a vendor tree: Join-Path <scope> 'name\...'.
+# The path lives in a quoted string and the scope is an argument, not a
+# prefix, so the pattern above cannot see it. Measured 2026-12-04: the
+# translation of assemble-*-kit.ps1 onto the helper removed the last
+# "$Common\tklib-0.9"-style literal from those scripts, and the gate then
+# reported tklib, iwidgets and TclReadLine as "which no build script
+# addresses" -- while make-licenses.ps1 was addressing all three through
+# exactly this form:
+#     'tklib/license.terms' = (Join-Path $common 'tklib-0.9\license.terms')
+# So the gate had to learn the form, not the repository to satisfy it.
+#
+# The scope here is a VARIABLE, so the scope of the destination cannot be read
+# off the text: it is resolved by looking the variable up in the file's own
+# assignments. That is why the second pass needs the file's text and is done
+# per file rather than with one global pattern.
+$joinPathRe = 'Join-Path\s+(?<var>\$[A-Za-z_][A-Za-z0-9_]*)\s+''(?<path>[^'']+)'''
+
 # The consumer files are DISCOVERED, not listed. A hardcoded list of the
 # seventeen scripts that happen to address a vendor tree today would silently
 # stop covering the build the moment a new script joins it, and it would make
@@ -248,6 +265,37 @@ foreach ($rel in $scriptFiles) {
     foreach ($m in [regex]::Matches($txt, $prefixRe)) {
         $scope = $prefixScope[$m.Groups['pre'].Value]
         $name = $m.Groups['name'].Value
+        if ($scope -eq 'core' -and $coreSubdirs.Contains($name)) { continue }
+        $key = $scope + '/' + $name
+        $found++
+        if (-not $used.ContainsKey($key)) {
+            $used[$key] = New-Object System.Collections.Generic.List[string]
+        }
+        if (-not $used[$key].Contains($rel)) { $used[$key].Add($rel) }
+    }
+    # The second form: Join-Path <scope-var> 'name\...'. The scope-var is
+    # resolved through the file's own assignments -- $common = Join-Path $Repo
+    # 'build\common' and the like -- so that the destination can be placed in
+    # the same (scope, name) vocabulary as the first form.
+    foreach ($m in [regex]::Matches($txt, $joinPathRe)) {
+        $varName = $m.Groups['var'].Value
+        $path = $m.Groups['path'].Value
+        $parts = $path -split '[\\/]'
+        if ($parts.Count -lt 2) { continue }
+        $name = $parts[0]
+        # the scope of the variable, read from its assignment
+        $scope = $null
+        $assign = [regex]::Match($txt, ('(?m)^\s*' + [regex]::Escape($varName) + '\s*=\s*(.+)$'))
+        if ($assign.Success) {
+            $rhs = $assign.Groups[1].Value
+            if ($rhs -match 'build[\\/]common') { $scope = 'common' }
+            elseif ($rhs -match 'build[\\/]msvc[\\/]ext') { $scope = 'ext' }
+            elseif ($rhs -match 'build[\\/]mingw[\\/]ext') { $scope = 'ext' }
+            elseif ($rhs -match 'build[\\/](msvc|mingw)') { $scope = 'core' }
+            elseif ($rhs -match '[\\/]pkgs') { $scope = 'provides' }
+            elseif ($rhs -match '[\\/]ext') { $scope = 'ext' }
+        }
+        if (-not $scope) { continue }
         if ($scope -eq 'core' -and $coreSubdirs.Contains($name)) { continue }
         $key = $scope + '/' + $name
         $found++

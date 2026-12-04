@@ -10,13 +10,42 @@ $ErrorActionPreference = 'Stop'
 if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
 . "$Root\scripts\msvc-common.ps1"
 
+# The vendor trees are resolved through the shared manifest reader
+# (scripts/vendor-manifest.ps1) instead of being spelled out here. Before
+# that, this file carried 19 distinct vendor-tree literals -- 27 of them in
+# all -- and a version bump that moved a layout.dir left every one of them
+# pointing at a directory that would never exist: the kit would silently lose
+# that package's Tcl side, and the failure would look like a missing package
+# rather than a renamed directory.
+. "$Root\scripts\vendor-manifest.ps1"
+
+# The trees, one variable per component. This chain uses the mingw trees for
+# the core and the ext scope, and the shared common-scope trees for the rest
+# (the common scope is ONE tree, built once, used by both chains).
+$vmTcl         = Get-VendorDir -Component 'Tcl'        -Chain 'mingw' -Root $Root
+$vmTk          = Get-VendorDir -Component 'Tk'         -Chain 'mingw' -Root $Root
+$vmTwapi       = Get-VendorDir -Component 'TWAPI'      -Chain 'mingw' -Root $Root
+$vmCawt        = Get-VendorDir -Component 'CAWT'       -Chain 'mingw' -Root $Root
+$vmTclReadLine = Get-VendorDir -Component 'TclReadLine' -Chain 'mingw' -Root $Root
+$vmTcllib      = Get-VendorDir -Component 'tcllib'     -Chain 'mingw' -Root $Root
+$vmTklib       = Get-VendorDir -Component 'tklib'      -Chain 'mingw' -Root $Root
+$vmItk         = Get-VendorDir -Component 'itk'        -Chain 'mingw' -Root $Root
+$vmIwidgets    = Get-VendorDir -Component 'iwidgets'   -Chain 'mingw' -Root $Root
+$vmTkdnd       = Get-VendorDir -Component 'tkdnd'      -Chain 'mingw' -Root $Root
+$vmTreetrl     = Get-VendorDir -Component 'tktreectrl' -Chain 'mingw' -Root $Root
+
+# The PROVIDED packages: they arrive inside the Tcl tarball, under pkgs/, and
+# are not manifest rows of their own -- the Tcl row's layout.provides lists
+# them.
+$vmItcl        = Get-ProviderDir -Provider 'Tcl' -Package 'itcl4.3.8'          -Chain 'mingw' -Root $Root
+$vmThread      = Get-ProviderDir -Provider 'Tcl' -Package 'thread3.0.6'        -Chain 'mingw' -Root $Root
+$vmTdbc        = Get-ProviderDir -Provider 'Tcl' -Package 'tdbc1.1.13'         -Chain 'mingw' -Root $Root
+$vmTdbcSqlite3 = Get-ProviderDir -Provider 'Tcl' -Package 'tdbcsqlite3-1.1.13' -Chain 'mingw' -Root $Root
+$vmTdbcOdbc    = Get-ProviderDir -Provider 'Tcl' -Package 'tdbcodbc1.1.13'     -Chain 'mingw' -Root $Root
+
 $B      = "$Root\build\mingw"
-$TclWin = "$B\tcl9.0.4\win"
-$TkWin  = "$B\tk9.0.4\win"
-$Pkgs   = "$B\tcl9.0.4\pkgs"
-$Ext    = "$B\ext"
-$ExtMsvc= "$Root\build\msvc\ext"
-$Common = "$Root\build\common"
+$TclWin = "$vmTcl\win"
+$TkWin  = "$vmTk\win"
 $Kit    = "$B\kit"
 $Stage  = "$Kit\stage"
 $Dist   = "$Root\dist"
@@ -60,63 +89,67 @@ function New-VfsTree {
 
     # Tcl sides of mixed packages
     New-Item -ItemType Directory -Force "$Stage\kit.vfs\lib\tdbc" | Out-Null
-    Copy-Item "$Pkgs\tdbc1.1.13\library\tdbc.tcl"               "$Stage\kit.vfs\lib\tdbc\"
-    Copy-Item "$Pkgs\tdbcsqlite3-1.1.13\library\tdbcsqlite3.tcl" "$Stage\kit.vfs\lib\tdbc\"
-    Copy-Item "$Pkgs\tdbcodbc1.1.13\library\tdbcodbc.tcl"        "$Stage\kit.vfs\lib\tdbc\"
+    Copy-Item "$vmTdbc\library\tdbc.tcl"               "$Stage\kit.vfs\lib\tdbc\"
+    Copy-Item "$vmTdbcSqlite3\library\tdbcsqlite3.tcl" "$Stage\kit.vfs\lib\tdbc\"
+    Copy-Item "$vmTdbcOdbc\library\tdbcodbc.tcl"        "$Stage\kit.vfs\lib\tdbc\"
 
     # itcl 4 finds its itcl.tcl at [file dirname $tcl_library]/itcl<ver>/
     New-Item -ItemType Directory -Force "$Stage\kit.vfs\itcl4.3.8" | Out-Null
-    Copy-Item "$Pkgs\itcl4.3.8\library\itcl.tcl" "$Stage\kit.vfs\itcl4.3.8\"
+    Copy-Item "$vmItcl\library\itcl.tcl" "$Stage\kit.vfs\itcl4.3.8\"
 
     # Thread's ttrace
     New-Item -ItemType Directory -Force "$Stage\kit.vfs\thread_library" | Out-Null
-    Copy-Item "$Pkgs\thread3.0.6\lib\ttrace.tcl" "$Stage\kit.vfs\thread_library\"
+    Copy-Item "$vmThread\lib\ttrace.tcl" "$Stage\kit.vfs\thread_library\"
 
     # TWAPI: library scripts + static-aware pkgIndex
     # (TEA make may not generate it; fall back to the nmake-generated one --
     #  identical content after @PACKAGE_VERSION@ substitution)
     New-Item -ItemType Directory -Force "$Stage\kit.vfs\lib\twapi" | Out-Null
-    Copy-Item "$Ext\twapi-5.2.0\library\*.tcl" "$Stage\kit.vfs\lib\twapi\"
-    $twapiIdx = "$Ext\twapi-5.2.0\bld\pkgIndex.tcl"
+    Copy-Item "$vmTwapi\library\*.tcl" "$Stage\kit.vfs\lib\twapi\"
+    $twapiIdx = "$vmTwapi\bld\pkgIndex.tcl"
     if (-not (Test-Path $twapiIdx)) {
-        $twapiBd = Get-MsvcBuilddir -Path "$ExtMsvc\twapi-5.2.0\win" -Hint 'run scripts\build-msvc-ext.bat first'
-        $twapiIdx = "$ExtMsvc\twapi-5.2.0\win\$twapiBd\pkgIndex.tcl"
+        # The fallback is the MSVC chain's twapi build, so the path is
+        # resolved through the same helper with the other chain -- the twapi
+        # tree of the msvc scope, not a literal.
+        $twapiMsvc = Get-VendorDir -Component 'TWAPI' -Chain 'msvc' -Root $Root
+        $twapiBd = Get-MsvcBuilddir -Path "$twapiMsvc\win" -Hint 'run scripts\build-msvc-ext.bat first'
+        $twapiIdx = "$twapiMsvc\win\$twapiBd\pkgIndex.tcl"
     }
     Copy-Item $twapiIdx "$Stage\kit.vfs\lib\twapi\"
 
     # CAWT 3.1.1 (pure Tcl)
     New-Item -ItemType Directory -Force "$Stage\kit.vfs\lib\cawt" | Out-Null
-    Copy-Item "$Common\cawt-3.1.1\pkgIndex.tcl" "$Stage\kit.vfs\lib\cawt\"
-    Copy-Item "$Common\cawt-3.1.1\cawtapp.tcl"  "$Stage\kit.vfs\lib\cawt\"
-    Get-ChildItem "$Common\cawt-3.1.1" -Directory -Filter 'Cawt*' | ForEach-Object {
+    Copy-Item "$vmCawt\pkgIndex.tcl" "$Stage\kit.vfs\lib\cawt\"
+    Copy-Item "$vmCawt\cawtapp.tcl"  "$Stage\kit.vfs\lib\cawt\"
+    Get-ChildItem "$vmCawt" -Directory -Filter 'Cawt*' | ForEach-Object {
         Copy-Item -Recurse $_.FullName "$Stage\kit.vfs\lib\cawt\"
     }
 
     # TclReadLine (pure-Tcl REPL)
     New-Item -ItemType Directory -Force "$Stage\kit.vfs\lib\TclReadLine" | Out-Null
-    Copy-Item "$Common\TclReadLine\tclreadline.tcl" "$Stage\kit.vfs\lib\TclReadLine\"
-    Copy-Item "$Common\TclReadLine\pkgIndex.tcl"    "$Stage\kit.vfs\lib\TclReadLine\"
+    Copy-Item "$vmTclReadLine\tclreadline.tcl" "$Stage\kit.vfs\lib\TclReadLine\"
+    Copy-Item "$vmTclReadLine\pkgIndex.tcl"    "$Stage\kit.vfs\lib\TclReadLine\"
     Copy-Item "$Root\src\kit\vfs\lib\TclReadLine\tclreadline-win.tcl" "$Stage\kit.vfs\lib\TclReadLine\"
 
     # tcllib 2.0
     New-Item -ItemType Directory -Force "$Stage\kit.vfs\lib\tcllib2.0" | Out-Null
-    Copy-Item -Recurse "$Common\tcllib-2.0\modules\*" "$Stage\kit.vfs\lib\tcllib2.0\"
+    Copy-Item -Recurse "$vmTcllib\modules\*" "$Stage\kit.vfs\lib\tcllib2.0\"
     $script:PruneStats += Remove-KitBloat "$Stage\kit.vfs\lib\tcllib2.0"
 
     if ($WithTk) {
         # tklib 0.9 (GUI only)
         New-Item -ItemType Directory -Force "$Stage\kit.vfs\lib\tklib0.9" | Out-Null
-        Copy-Item -Recurse "$Common\tklib-0.9\modules\*" "$Stage\kit.vfs\lib\tklib0.9\"
+        Copy-Item -Recurse "$vmTklib\modules\*" "$Stage\kit.vfs\lib\tklib0.9\"
         $script:PruneStats += Remove-KitBloat "$Stage\kit.vfs\lib\tklib0.9"
 
         # Itk 4.2.7: Itk_Init finds itk.tcl at [file dirname $tcl_library]/itk4.2.7/
         New-Item -ItemType Directory -Force "$Stage\kit.vfs\itk4.2.7" | Out-Null
-        Copy-Item "$Ext\itk-4.2.7\library\*" "$Stage\kit.vfs\itk4.2.7\"
+        Copy-Item "$vmItk\library\*" "$Stage\kit.vfs\itk4.2.7\"
 
         # Iwidgets 4.1.1 (pure Tcl): iwidgets.tcl generated from the template,
         # widget classes autoload from generic/tclIndex
         New-Item -ItemType Directory -Force "$Stage\kit.vfs\lib\iwidgets4.1.1\generic" | Out-Null
-        $iw = [System.IO.File]::ReadAllText("$Common\iwidgets-4.1.1\iwidgets.tcl.in")
+        $iw = [System.IO.File]::ReadAllText("$vmIwidgets\iwidgets.tcl.in")
         $iw = $iw.Replace('@itcl_VERSION@', '4.3.8').Replace('@PACKAGE_VERSION@', '4.1.1')
         # Tcl 9 rejects `package require Tcl/Tk 8.0` (version conflict);
         # 8.6- means ">= 8.6, including 9.x" and works on both.
@@ -132,19 +165,24 @@ function New-VfsTree {
         # would modify ::iwidgets::auto_path instead of the global one.
         $iw = $iw.Replace('lappend auto_path', 'lappend ::auto_path')
         [System.IO.File]::WriteAllText("$Stage\kit.vfs\lib\iwidgets4.1.1\iwidgets.tcl", $iw)
-        Get-ChildItem "$Common\iwidgets-4.1.1\generic" -File | Copy-Item -Destination "$Stage\kit.vfs\lib\iwidgets4.1.1\generic\"
+        Get-ChildItem "$vmIwidgets\generic" -File | Copy-Item -Destination "$Stage\kit.vfs\lib\iwidgets4.1.1\generic\"
         # Its license.terms must travel with the code: the file says the
         # copyright holder is listed per source file and requires the notice in
         # all copies, and 58 .itk/.itcl files ship without any text otherwise.
-        Copy-Item "$Common\iwidgets-4.1.1\license.terms" "$Stage\kit.vfs\lib\iwidgets4.1.1\license.terms"
+        Copy-Item "$vmIwidgets\license.terms" "$Stage\kit.vfs\lib\iwidgets4.1.1\license.terms"
 
         # tkdnd 2.9.5: Tcl side (kit_init.tcl wires the static C part)
         New-Item -ItemType Directory -Force "$Stage\kit.vfs\lib\tkdnd2.9.5" | Out-Null
-        Copy-Item "$Ext\tkdnd-2.9.5\library\*.tcl" "$Stage\kit.vfs\lib\tkdnd2.9.5\"
+        Copy-Item "$vmTkdnd\library\*.tcl" "$Stage\kit.vfs\lib\tkdnd2.9.5\"
 
         # Treectrl 2.5.2: treectrl.tcl + filelist-bindings.tcl (::treectrl_library)
+        # The directory is named after the version the tree DECLARES (2.5.2),
+        # while the tree itself is build\mingw\ext\tktreectrl-2.5.1 -- the
+        # archive and the directory say 2.5.1 and the tree says 2.5.2
+        # (docs/SOURCES.md). The package name is not derived from the manifest:
+        # it is what the tree's own configure.ac declares.
         New-Item -ItemType Directory -Force "$Stage\kit.vfs\lib\treectrl2.5.2" | Out-Null
-        Copy-Item "$Ext\tktreectrl-2.5.1\library\*.tcl" "$Stage\kit.vfs\lib\treectrl2.5.2\"
+        Copy-Item "$vmTreetrl\library\*.tcl" "$Stage\kit.vfs\lib\treectrl2.5.2\"
     } else {
         # Console startup script: tclsh semantics + TclReadLine REPL.
         # The GUI kit intentionally has NO main.tcl (stock wish behaviour).
