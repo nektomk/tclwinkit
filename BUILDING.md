@@ -103,13 +103,16 @@ Expands `vendor/` into the fixed paths the build expects:
 - `build/<chain>/ext/<top>` for each extension
 - `build/common/<name>` for pure-Tcl collections
 
-The archive → directory mapping is data in `scripts/vendor-layout.json`
-(including the top-directory renames and the `itcl4.3.8` / `tk9.0.4` junctions
-SOURCES.md describes); the same table in
+The archive → directory mapping is data: each row of `vendor/manifest.json`
+carries a `layout` object (`scope`, `dir`, `chains`, `version`, `top` or
+`top_prefix`, `provides`), and `scripts/vendor-layout.json` supplies the path
+templates those fields expand through plus the `itcl4.3.8` / `tk9.0.4`
+junctions SOURCES.md describes; the same table in
 [`docs/SOURCES.md`](docs/SOURCES.md) is the human-facing view. The script
 refuses to unpack anything `fetch-vendor.ps1 -VerifyOnly` has not verified,
-extracts through a scratch directory so a half-extracted tree cannot be
-mistaken for a complete one, and marks each tree with
+refuses a manifest in which two rows unpack to one directory, extracts through
+a scratch directory so a half-extracted tree cannot be mistaken for a complete
+one, and marks each tree with
 `.winkit-unpacked.json` (component, archive, SHA-256) — `-VerifyOnly` re-checks
 the marks, `-Force` replaces a tree that exists, `-Chain`/`-Only` narrow the
 plan. No build script touches `vendor/` itself.

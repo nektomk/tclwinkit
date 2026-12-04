@@ -1,8 +1,9 @@
 # unpack-vendor.ps1 --
-#   Expand the archives in vendor/ into the build layout described by
-#   scripts/vendor-layout.json. This is step 1 of BUILDING.md, which used to be
-#   a manual instruction ("unpack vendor/ into the fixed paths the build
-#   expects") because nothing else could be trusted to get the renames right.
+#   Expand the archives in vendor/ into the build layout described by the
+#   "layout" object of each row in vendor/manifest.json. This is step 1 of
+#   BUILDING.md, which used to be a manual instruction ("unpack vendor/ into the
+#   fixed paths the build expects") because nothing else could be trusted to get
+#   the renames right.
 #
 #   Why the step was not automated before: seven of the fifteen archives have a
 #   top-level directory that differs from the path every build script uses
@@ -12,6 +13,15 @@
 #   failure surfaces much later as a missing-file error in a makefile. The map
 #   of those renames is now data, so the step can be executed instead of
 #   performed by hand.
+#
+#   The layout used to live in a second file, scripts/vendor-layout.json, with
+#   its own archive/top/version columns that had to be kept equal to the
+#   manifest by hand. Since manifest schema 2 the row carries layout.scope,
+#   layout.dir, layout.chains, layout.version, layout.top or layout.top_prefix
+#   and layout.provides, so this script reads the manifest and the duplicate map
+#   is gone (docs/NOTES.md section 12.2). What vendor-layout.json still owns is
+#   the part that is not a per-archive fact: the scopePaths templates, the
+#   chain list, the marker name and the derived[] list of build-created paths.
 #
 #   Three properties this script is built around:
 #
@@ -74,16 +84,62 @@ if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
 $Vendor  = Join-Path $Root 'vendor'
 $Build   = Join-Path $Root 'build'
 $Scratch = Join-Path $Build '_unpack'
-$LayoutPath = Join-Path $PSScriptRoot 'vendor-layout.json'
+$ManifestPath = Join-Path $Vendor 'manifest.json'
+$RulesPath = Join-Path $PSScriptRoot 'vendor-layout.json'
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 
-if (-not (Test-Path -LiteralPath $LayoutPath)) { throw 'layout map missing: ' + $LayoutPath }
-$Layout = Get-Content -LiteralPath $LayoutPath -Raw -Encoding UTF8 | ConvertFrom-Json
-if (-not $Layout.entries -or @($Layout.entries).Count -eq 0) {
-    throw 'layout map yielded 0 entries: ' + $LayoutPath
+if (-not (Test-Path -LiteralPath $ManifestPath)) { throw 'manifest missing: ' + $ManifestPath }
+if (-not (Test-Path -LiteralPath $RulesPath)) { throw 'layout rules missing: ' + $RulesPath }
+
+# Two sources, one owner each. The per-archive row (archive, kind, scope, dir,
+# chains, top/top_prefix, provides, adopt) comes from the manifest, which is the
+# single source of vendor versions (docs/NOTES.md section 12.2); the path
+# templates and the marker name come from vendor-layout.json, which no longer
+# duplicates the row. Explicit UTF-8 for both: PS 5.1 falls back to the ANSI
+# code page for a BOM-less file, and the manifest is BOM-less by rule.
+$Manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if (-not $Manifest.archives -or @($Manifest.archives).Count -eq 0) {
+    throw 'manifest yielded 0 rows: ' + $ManifestPath
 }
+$Layout = Get-Content -LiteralPath $RulesPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $ScopePaths = $Layout.rules.scopePaths
 $MarkerName = $Layout.rules.marker
+if (-not $ScopePaths -or -not $MarkerName) { throw 'layout rules incomplete (scopePaths/marker): ' + $RulesPath }
+
+# The rows are projected onto the shape the rest of this file already used
+# (component/archive/kind/top/top_prefix/scope/dir/chains/provides/adopt), so
+# nothing below has to know where they came from. A missing layout block is a
+# hard error rather than a skipped row: a silently dropped archive is a tree
+# that never gets unpacked and fails much later in a makefile.
+function Read-LayoutRows($m) {
+    $out = @()
+    foreach ($a in @($m.archives)) {
+        if (-not $a.layout) { throw 'manifest row ' + $a.component + ' has no layout object' }
+        $L = $a.layout
+        foreach ($k in @('scope', 'dir')) {
+            if (-not $L.$k) { throw 'manifest row ' + $a.component + ' has no layout.' + $k }
+        }
+        # pscustomobject, not a hashtable: the helpers below ask
+        # $Entry.PSObject.Properties.Name whether a row carries 'chains', 'top',
+        # 'top_prefix', 'provides' or 'adopt', and a hashtable answers that with
+        # its own four methods -- so a hashtable row looks like it has no chains
+        # and every core/ext row throws 'needs a chain but the entry has none'.
+        # Built as an ordered dictionary and cast at the end, because a
+        # pscustomobject rejects a property assignment after construction.
+        $h = [ordered]@{
+            component = $a.component; archive = $a.file; kind = $a.kind
+            scope = $L.scope; dir = $L.dir
+        }
+        if ($L.chains) { $h['chains'] = @($L.chains) }
+        if ($L.top) { $h['top'] = $L.top }
+        if ($L.top_prefix) { $h['top_prefix'] = $L.top_prefix }
+        if ($L.provides) { $h['provides'] = @($L.provides) }
+        if ($L.adopt) { $h['adopt'] = $L.adopt }
+        $out += [pscustomobject]$h
+    }
+    return $out
+}
+$Rows = Read-LayoutRows $Manifest
 
 function Get-ShaHex([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower()
@@ -144,6 +200,10 @@ function Test-Dest([string]$Dest, $Entry, [string]$ArchiveSha) {
     try { $mark = Get-Content -LiteralPath $markPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return 'marker unreadable' }
     if ($mark.component -ne $Entry.component) { return 'marker names ' + $mark.component }
     if ($mark.archive -ne $Entry.archive) { return 'marker names ' + $mark.archive }
+    # No schema check on purpose. The field records which file described the row
+    # when the tree was unpacked (1 = vendor-layout.json, 2 = the manifest), so
+    # trees unpacked before the move carry 1 and stay valid: nothing about the
+    # bytes changed. It is provenance, not a compatibility gate.
     $why = Test-TopName $Entry $mark.top
     if ($why) { return $why }
     if ($mark.sha256 -ne $ArchiveSha) { return 'marker sha ' + $mark.sha256.Substring(0, 12) + '..., vendor is ' + $ArchiveSha.Substring(0, 12) + '...' }
@@ -242,7 +302,7 @@ function Test-AdoptTree([string]$Dest, $Entry, [string]$ArchiveSha) {
 }
 # ---------------------------------------------------------------- the plan ---
 $plan = @()
-foreach ($e in @($Layout.entries)) {
+foreach ($e in $Rows) {
     if ($Only.Count) {
         $want = $false
         foreach ($o in $Only) { if ($o -ieq $e.component) { $want = $true; break } }
@@ -255,11 +315,26 @@ foreach ($e in @($Layout.entries)) {
         $plan += [pscustomobject]@{ entry = $e; dest = $d.dest; chain = $d.chain }
     }
 }
-if ($plan.Count -eq 0) { throw 'the plan is empty: -Only/-Chain matched nothing in the layout map' }
+if ($plan.Count -eq 0) { throw 'the plan is empty: -Only/-Chain matched nothing in the manifest' }
+
+# Two rows landing on one destination is a manifest defect, not a plan: the
+# second unpack would replace the first tree while both markers claim their own
+# component, and the build would then read one component's files under another's
+# name. Checked on the full plan, before -Only/-Chain can hide the pair, because
+# the collision is a property of the manifest and not of this run.
+$seen = @{}
+foreach ($p in $plan) {
+    $key = $p.dest.ToLowerInvariant()
+    if ($seen.ContainsKey($key) -and $seen[$key] -ne $p.entry.component) {
+        throw ('manifest defect: ' + $seen[$key] + ' and ' + $p.entry.component + ' both unpack to ' + $p.dest)
+    }
+    $seen[$key] = $p.entry.component
+}
 
 'mode: '    + $(if ($DryRun) { 'dry run' } elseif ($VerifyOnly) { 'verify only' } elseif ($Adopt) { 'adopt' } else { 'unpack' }) + $(if ($Force) { ', force' } else { '' })
 'root: '    + $Root
-'layout: '  + $LayoutPath + '  (schema ' + $Layout.schema + ', ' + @($Layout.entries).Count + ' entries)'
+'manifest: ' + $ManifestPath + '  (schema ' + $Manifest.schema + ', ' + $Rows.Count + ' rows)'
+'rules: '   + $RulesPath + '  (schema ' + $Layout.schema + ', path templates and marker)'
 'plan: '    + $plan.Count + ' tree(s)'
 ''
 
@@ -325,7 +400,7 @@ foreach ($p in $plan) {
         $ad = Test-AdoptTree $p.dest $e $sha
         if ($ad.ok) {
             $marker = [ordered]@{
-                schema    = $Layout.schema
+                schema    = $Manifest.schema
                 component = $e.component
                 archive   = $e.archive
                 kind      = $e.kind
@@ -375,7 +450,7 @@ foreach ($p in $plan) {
         if ($topWhy) { throw $topWhy }
         Move-Item -LiteralPath $tops[0].FullName -Destination $p.dest
         $marker = [ordered]@{
-            schema    = $Layout.schema
+            schema    = $Manifest.schema
             component = $e.component
             archive   = $e.archive
             kind      = $e.kind

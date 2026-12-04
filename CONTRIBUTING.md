@@ -50,9 +50,11 @@ bytes — see the SOURCES.md section on it).
 
 Unpack `vendor/` into the fixed paths the build expects
 (`build/<chain>/tcl9.0.4`, `build/<chain>/tk9.0.4`, `build/<chain>/ext/<top>`,
-`build/common/<name>`); the mapping is data in `scripts/vendor-layout.json`
-and the human view is SOURCES.md. `scripts\unpack-vendor.ps1` performs the
-step: it verifies `vendor/` via `fetch-vendor.ps1 -VerifyOnly` first, extracts
+`build/common/<name>`); the mapping is data in the `layout` object of each
+`vendor/manifest.json` row, expanded through the path templates in
+`scripts/vendor-layout.json`, and the human view is SOURCES.md.
+`scripts\unpack-vendor.ps1` performs the step: it verifies `vendor/` via
+`fetch-vendor.ps1 -VerifyOnly` first, extracts
 through a scratch directory, and marks each tree with `.winkit-unpacked.json`,
 so a half-extracted tree cannot be mistaken for a fetched one. No build script
 touches `vendor/` itself.
@@ -271,8 +273,8 @@ vendor / patching inputs actually changed: `scripts/fetch-vendor.ps1`,
 `scripts/unpack-vendor.ps1`, `scripts/vendor-layout.json`,
 `scripts/apply-patches.ps1`, `scripts/make-patches.ps1`, `patches/**`,
 `vendor/manifest.json`, or `.gitattributes`. `docs/SOURCES.md` deliberately is
-**not** a trigger — its manifest rows live in `fetch-vendor.ps1` and the parity
-check runs in the encoding job. The 15 archives are cached between runs
+**not** a trigger — its manifest rows live in `vendor/manifest.json` and the
+parity check runs in the encoding job. The 15 archives are cached between runs
 (`actions/cache`, keyed on `scripts/fetch-vendor.ps1` +
 `vendor/manifest.json`), so a manifest bump re-downloads only the moved
 component and the other 14 come from cache; `fetch-vendor.ps1` still

@@ -38,7 +38,9 @@ BOM**. Объявленных операций 26 на 25 записях (23 д�
 | контроль результата | `scripts\apply-patches.ps1 -VerifyOnly` |
 | пересчёт диффов | `scripts\make-patches.ps1 -PristineRoot <pristine> [-Write|-Check]` |
 
-Пути `file`/`patch` относительны дерева компонента из
+Пути `file`/`patch` относительны дерева компонента: каталог компонента даёт
+объект `layout` строки [`vendor/manifest.json`](../../vendor/manifest.json),
+развёрнутый через шаблоны путей из
 [`scripts/vendor-layout.json`](../scripts/vendor-layout.json); сам манифест пути
 дерева не повторяет — layout отвечает за «куда», `fetch-vendor.ps1` за «откуда».
 

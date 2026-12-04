@@ -306,10 +306,11 @@ TclReadLine https://github.com/derijkp/TclReadLine/archive/8cad690349a3a6b418290
 
 Ни один сборочный скрипт `vendor/` не трогает: распаковка — отдельный шаг
 (`scripts/unpack-vendor.ps1`), а скрипты сборки работают по фиксированным
-путям (`msvc-env.bat` L35-40, `mingw-env.sh`). Машинная карта раскладки —
-`scripts/vendor-layout.json` (её исполняет unpacker); таблица ниже —
-человеческий взгляд на тот же факт. Поэтому карта обязана давать и целевые
-каталоги:
+путям (`msvc-env.bat` L35-40, `mingw-env.sh`). Машинная карта раскладки — это
+объект `layout` в строке [`vendor/manifest.json`](../vendor/manifest.json)
+(`scope`, `dir`, `chains`, `top`/`top_prefix`), разворачиваемый через шаблоны
+путей из `scripts/vendor-layout.json`; таблица ниже — человеческий взгляд на
+тот же факт. Поэтому карта обязана давать и целевые каталоги:
 
 | архив `vendor/` | куда раскладывается |
 |---|---|

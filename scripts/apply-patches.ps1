@@ -85,6 +85,7 @@ $Root = (Resolve-Path -LiteralPath $Root).Path
 if ($VerifyOnly -and ($DryRun -or $Force)) { throw '-VerifyOnly cannot be combined with -DryRun or -Force' }
 
 $LayoutPath = Join-Path $PSScriptRoot 'vendor-layout.json'
+$VendorManifestPath = Join-Path $Root 'vendor\manifest.json'
 # Two roots, deliberately: -Root says where the vendor TREES live, while the
 # patch set is part of this repository and always comes from where the script is
 # installed. That is what lets a throwaway root be patched with the committed
@@ -93,7 +94,7 @@ $RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $ManifestPath = Join-Path $RepoRoot 'patches\patches.json'
 $PatchRoot = Join-Path $RepoRoot 'patches'
 $UnpackScript = Join-Path $PSScriptRoot 'unpack-vendor.ps1'
-foreach ($p in @($LayoutPath, $ManifestPath, $UnpackScript)) {
+foreach ($p in @($LayoutPath, $ManifestPath, $UnpackScript, $VendorManifestPath)) {
     if (-not (Test-Path -LiteralPath $p)) { throw 'required file missing: ' + $p }
 }
 
@@ -117,8 +118,17 @@ foreach ($c in $Chains) {
 }
 
 $MarkerName = $Manifest.rules.marker
+# The per-archive rows live in the vendor manifest since schema 2 (docs/NOTES.md
+# section 12.2); vendor-layout.json keeps only the path templates. The rows are
+# projected onto the shape the tree helpers below expect, so a patch entry can
+# keep naming its component and a tree path stays a function of scope+dir.
 $ByComponent = @{}
-foreach ($e in @($Layout.entries)) { $ByComponent[$e.component] = $e }
+foreach ($a in @((Get-Content -LiteralPath $VendorManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json).archives)) {
+    if (-not $a.layout) { throw 'vendor manifest row ' + $a.component + ' has no layout object' }
+    $ByComponent[$a.component] = [pscustomobject]@{
+        component = $a.component; archive = $a.file; scope = $a.layout.scope; dir = $a.layout.dir
+    }
+}
 
 $Lf = [char]10
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)

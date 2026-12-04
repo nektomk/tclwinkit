@@ -73,6 +73,9 @@ $Root = (Resolve-Path -LiteralPath $Root).Path
 $LayoutPath = Join-Path $PSScriptRoot 'vendor-layout.json'
 $PatchDir = Join-Path $Root 'patches'
 $ManifestPath = Join-Path $PatchDir 'patches.json'
+# The per-archive rows are in the vendor manifest (docs/NOTES.md section 12.2);
+# the layout file next to this one keeps only the path templates.
+$VendorManifestPath = Join-Path $Root 'vendor\manifest.json'
 # Global autocrlf is not a repository property, so it is not removed by
 # stepping outside one; both flags are required on every call.
 $GitOff = '-c core.autocrlf=false -c core.eol=lf'
@@ -81,7 +84,7 @@ $Lf = [char]10
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $Utf8Strict = New-Object System.Text.UTF8Encoding($false, $true)
 
-foreach ($p in @($LayoutPath, $ManifestPath)) {
+foreach ($p in @($LayoutPath, $ManifestPath, $VendorManifestPath)) {
     if (-not (Test-Path -LiteralPath $p)) { throw 'required file missing: ' + $p }
 }
 $Layout = Get-Content -LiteralPath $LayoutPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -90,7 +93,10 @@ if (-not $Manifest.entries -or @($Manifest.entries).Count -eq 0) { throw 'patche
 if ($Manifest.canon.eol -ne 'lf') { throw 'patches.json canon.eol must be "lf", got: ' + $Manifest.canon.eol }
 
 $ByComponent = @{}
-foreach ($e in @($Layout.entries)) { $ByComponent[$e.component] = $e }
+foreach ($a in @((Get-Content -LiteralPath $VendorManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json).archives)) {
+    if (-not $a.layout) { throw 'vendor manifest row ' + $a.component + ' has no layout object' }
+    $ByComponent[$a.component] = [pscustomobject]@{ scope = $a.layout.scope; dir = $a.layout.dir }
+}
 
 function Tree-Path([string]$base, $Lay, [string]$chain, [string]$rel) {
     $scope = $Layout.rules.scopePaths.($Lay.scope)

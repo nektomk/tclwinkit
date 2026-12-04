@@ -10,7 +10,7 @@ CI разбит на два workflow (тот же коммит, что ввёл 
 `.github/workflows/sources.yml` — перекачка/распаковка/патчи, только когда
 затронут вход (скрипты fetch/unpack/apply/make-patches, `vendor-layout.json`,
 `patches/**`, `vendor/manifest.json` или `.gitattributes`). `docs/SOURCES.md` —
-не триггер: его строки живут в `fetch-vendor.ps1`, а паритет проверяет джоб
+не триггер: его строки живут в `vendor/manifest.json`, а паритет проверяет джоб
 `encoding`. Так документарный пуш не перекачивает 15 архивов. Сами 15 архивов
 кэшируются между прогонами (`actions/cache`, ключ — байты `scripts/fetch-vendor.ps1`
 + `vendor/manifest.json`): при бампе манифеста перекачивается только изменённый
