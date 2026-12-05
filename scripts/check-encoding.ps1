@@ -358,7 +358,32 @@ if ($present.Count -eq 0) {
     $stamped = 0
     foreach ($f in $present) {
         $b = [System.IO.File]::ReadAllBytes((Join-Path $Repo ('dist/' + $f)))
-        $off = [BitConverter]::ToInt32($b, 0x3C)
+        # An image has to BE a PE file before any field of it can be read. The
+        # crash of 2026-11-17 left dist\msvc\tkwin.exe as 18 428 697 zero
+        # bytes and this gate passed it: the PE offset read as 0, the
+        # timestamp read as 0, and the classification below called a
+        # timestamp of 0 an "image hash (-Brepro), deterministic". A
+        # destroyed artifact and a reproducibly linked one were the same
+        # reading. So the magic and the PE header are checked first, and a
+        # file that is not a PE image fails here instead of being classified.
+        $off = -1
+        $why = ''
+        if ($b.Length -lt 0x40) {
+            $why = 'file is shorter than a DOS header (' + $b.Length + ' bytes)'
+        } elseif ($b[0] -ne 0x4D -or $b[1] -ne 0x5A) {
+            $why = 'no MZ signature'
+        } else {
+            $off = [BitConverter]::ToInt32($b, 0x3C)
+            if ($off -lt 0 -or ($off + 24) -gt $b.Length) {
+                $why = 'PE header offset 0x' + $off.ToString('X') + ' lies outside the file'
+            } elseif ($b[$off] -ne 0x50 -or $b[$off + 1] -ne 0x45 -or $b[$off + 2] -ne 0 -or $b[$off + 3] -ne 0) {
+                $why = 'no PE signature at offset 0x' + $off.ToString('X')
+            }
+        }
+        if ($why) {
+            Chk $false ($f + '  ' + $why)
+            continue
+        }
         $ts = [BitConverter]::ToUInt32($b, $off + 8)
         # -Brepro substitutes a hash of the image, so the value is arbitrary and
         # differs per exe; that is determinism, not a leak. The leak test is

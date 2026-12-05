@@ -120,6 +120,11 @@ $mini = Join-Path $scratch 'repo'
 # .gitattributes mirrors the real rule closely enough for the EOL machinery
 [System.IO.File]::WriteAllBytes((Join-Path $mini '.gitattributes'),
     $enc.GetBytes("* text=auto eol=lf`n*.bat text eol=crlf`n*.ps1 text eol=crlf`n"))
+# dist/ is ignored so that the PE fixtures can live there without tripping
+# the byte-level sections, which scan every tracked and pending file and
+# would (rightly) reject the 0x0D bytes inside a PE image. The gate reads
+# dist/ from disk, not from the index, so ignoring it costs the gate nothing.
+[System.IO.File]::WriteAllBytes((Join-Path $mini '.gitignore'), $enc.GetBytes("dist/`n"))
 [System.IO.File]::WriteAllBytes((Join-Path $mini 'good.md'), $enc.GetBytes("hello`n"))
 # One file per surface the rule distinguishes: LF text, CRLF cmd, CRLF PowerShell,
 # LF shell. Without the .ps1 the baseline trips the "ps1 count must be > 0" guard
@@ -259,6 +264,58 @@ Remove-Item -LiteralPath $tern -Force
 [void](Invoke-Git @('-C', $mini, 'commit', '-q', '-m', 'remove ps7-only defect'))
 $r = Run-Gate $checker @('-Repo', $mini)
 Chk ($r.code -eq 0) ('baseline is clean again after removing that too (exit ' + $r.code + ')')
+
+# Sections 5 and 6 need built artifacts, and the mini-repo has none, so they
+# skip. They are also the sections that shipped a defect: on 2026-11-17 a
+# machine crash left dist\msvc\tkwin.exe as 18 428 697 zero bytes, and the
+# gate passed it -- the PE offset read as 0, the timestamp read as 0, and
+# "far from the wall clock" was read as "deterministic". A gate that cannot
+# tell a destroyed image from a reproducibly linked one is not a gate.
+$miniExes = @('msvc/tclwin.exe', 'msvc/tclsafe.exe', 'msvc/tkwin.exe', 'msvc/tksafe.exe',
+               'mingw/tclwin.exe', 'mingw/tkwin.exe')
+function New-FixtureExe([uint32]$ts) {
+    # A minimal PE image: the "MZ" magic, the PE header offset at 0x3C, and
+    # the "PE\0\0" signature followed by a COFF header whose TimeDateStamp
+    # field carries the given value. The gate reads exactly these bytes, so
+    # the fixture needs exactly them.
+    $b = New-Object byte[] 256
+    $b[0] = 0x4D; $b[1] = 0x5A
+    $le = [BitConverter]::GetBytes([int32]0x80)
+    [Array]::Copy($le, 0, $b, 0x3C, 4)
+    $b[0x80] = 0x50; $b[0x81] = 0x45; $b[0x82] = 0; $b[0x83] = 0
+    $tb = [BitConverter]::GetBytes($ts)
+    [Array]::Copy($tb, 0, $b, 0x88, 4)
+    return ,$b
+}
+foreach ($f in $miniExes) {
+    $fp = Join-Path $mini ('dist/' + $f)
+    [void](New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fp))
+    [System.IO.File]::WriteAllBytes($fp, (New-FixtureExe 315532800))
+}
+$r = Run-Gate $checker @('-Repo', $mini)
+Chk ($r.code -eq 0) ('six well-formed PE images pass section 5 (exit ' + $r.code + ') -- baseline for the two cases below')
+Chk ($r.out -match 'exes with a pinned TimeDateStamp: 6/6') '  and the count assertion holds'
+# The defect of 2026-11-17, reproduced: the image is nothing but zero bytes.
+$zeroed = Join-Path $mini 'dist/msvc/tkwin.exe'
+[System.IO.File]::WriteAllBytes($zeroed, (New-Object byte[] 256))
+$r = Run-Gate $checker @('-Repo', $mini)
+Chk ($r.code -ne 0) ('rejects an exe that is nothing but zero bytes (exit ' + $r.code + ')')
+Chk ($r.out -match 'msvc/tkwin\.exe  no MZ signature') '  and names the missing MZ signature'
+Chk ($r.out -notmatch 'image hash') '  and no longer calls the destroyed image a deterministic image hash'
+# The same class of damage one step further in: the magic is there, but the
+# PE header offset points at something that is not a PE header.
+$noPe = Join-Path $mini 'dist/msvc/tkwin.exe'
+$partial = New-Object byte[] 256
+$partial[0] = 0x4D; $partial[1] = 0x5A
+$le2 = [BitConverter]::GetBytes([int32]0x80)
+[Array]::Copy($le2, 0, $partial, 0x3C, 4)
+[System.IO.File]::WriteAllBytes($noPe, $partial)
+$r = Run-Gate $checker @('-Repo', $mini)
+Chk ($r.code -ne 0) ('rejects an exe whose PE signature is wrong (exit ' + $r.code + ')')
+Chk ($r.out -match 'no PE signature at offset 0x80') '  and names it'
+[System.IO.File]::WriteAllBytes($noPe, (New-FixtureExe 315532800))
+$r = Run-Gate $checker @('-Repo', $mini)
+Chk ($r.code -eq 0) ('baseline is clean again after removing both defects (exit ' + $r.code + ')')
 
 # A repo with zero tracked files must not read as a pass: every loop below
 # degenerates to "0 violations" and the gate turns green on nothing.
